@@ -85,7 +85,8 @@ pub fn user_dancer_dir() -> PathBuf {
 }
 
 /// Folders searched for sprite sheets, in priority order: those listed in `$FRUITY_DANCER_PATH`
-/// (separated by `:`), then [`user_dancer_dir`].
+/// (separated by `:`), then [`user_dancer_dir`], then `fruity-dancer/dancers` in the system data
+/// folders (`$XDG_DATA_DIRS`, by default `/usr/local/share` and `/usr/share`).
 pub fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("FRUITY_DANCER_PATH")
         .map(|paths| {
@@ -95,6 +96,15 @@ pub fn search_dirs() -> Vec<PathBuf> {
         })
         .unwrap_or_default();
     dirs.push(user_dancer_dir());
+
+    let data_dirs = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    dirs.extend(
+        std::env::split_paths(&data_dirs)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("fruity-dancer").join("dancers")),
+    );
     dirs
 }
 

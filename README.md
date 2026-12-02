@@ -46,6 +46,23 @@ scripts/install.sh                            # build, then install for the curr
 app in `~/.local/bin/fruity-dancer`. It also copies `assets/dancers/` to
 `~/.local/share/fruity-dancer/dancers/`.
 
+### Arch Linux package
+
+`packaging/arch/PKGBUILD` builds a package from this checkout, including uncommitted changes:
+
+```sh
+cd packaging/arch
+makepkg -si
+```
+
+The package puts the plugins in `/usr/lib/clap` and `/usr/lib/vst3`, and the standalone app in
+`/usr/bin/fruity-dancer`. It contains no dancers: keep them in
+`~/.local/share/fruity-dancer/dancers/`, or in `/usr/share/fruity-dancer/dancers/` for every user.
+If you used `scripts/install.sh` before, delete the copies it made in `~/.clap`, `~/.vst3` and
+`~/.local/bin`, or your DAW will list the plugin twice.
+
+### Tests
+
 Run the tests with `cargo test`. To see every frame of the built-in dancer, run
 `cargo test export_doodle -- --ignored`, which writes the sheet to `target/doodle.png`.
 
@@ -69,10 +86,12 @@ given with `--tempo`.
 
 ## Dancers
 
-Fruity Dancer looks for sprite sheets in two places, in this order:
+Fruity Dancer looks for sprite sheets in these places, in this order:
 
 1. The folders listed in `$FRUITY_DANCER_PATH`, separated by `:`.
 2. `~/.local/share/fruity-dancer/dancers/` (`$XDG_DATA_HOME/fruity-dancer/dancers/`).
+3. `/usr/local/share/fruity-dancer/dancers/` and `/usr/share/fruity-dancer/dancers/`, or
+   `fruity-dancer/dancers/` in each folder of `$XDG_DATA_DIRS`. These are shared by all users.
 
 Subfolders are searched too, up to two levels deep. The editor's **Open dancer folder** button
 opens the second folder. Press **Rescan** after adding files. Projects remember a dancer by its

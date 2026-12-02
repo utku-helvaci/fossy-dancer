@@ -3,3 +3,9 @@
 # Third-party dancer artwork downloaded by scripts/fetch-assets.sh. It is
 # copyrighted by its authors and must never be committed.
 /assets/
+
+# makepkg output from packaging/arch/PKGBUILD.
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/*.pkg.tar*
+/packaging/arch/*.log
