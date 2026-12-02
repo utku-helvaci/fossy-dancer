@@ -1,0 +1,5 @@
+/target
+
+# Third-party dancer artwork downloaded by scripts/fetch-assets.sh. It is
+# copyrighted by its authors and must never be committed.
+/assets/

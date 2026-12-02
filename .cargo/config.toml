@@ -1,0 +1,7 @@
+[alias]
+# `cargo xtask bundle fruity_dancer --release` builds the CLAP/VST3/standalone bundles.
+xtask = "run --package xtask --release --"
+
+[resolver]
+# Prefer dependency versions that still build with the `rust-version` in Cargo.toml.
+incompatible-rust-versions = "fallback"
