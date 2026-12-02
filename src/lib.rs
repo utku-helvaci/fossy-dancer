@@ -1,4 +1,4 @@
-//! Fruity Dancer: a character that dances in time with the host, drawn from Fruity Dance-style
+//! Fossy Dancer: a character that dances in time with the host, drawn from Fruity Dance-style
 //! sprite sheets. Audio and MIDI pass straight through, so it can sit anywhere in a chain.
 
 use nih_plug::prelude::*;
@@ -17,7 +17,7 @@ use params::MAX_MOVES;
 use shared::{SharedState, DEFAULT_TEMPO};
 use sysex::RawSysEx;
 
-pub struct FruityDancer {
+pub struct FossyDancer {
     params: Arc<DancerParams>,
     shared: Arc<SharedState>,
     sample_rate: f64,
@@ -25,7 +25,7 @@ pub struct FruityDancer {
     free_beat: f64,
 }
 
-impl Default for FruityDancer {
+impl Default for FossyDancer {
     fn default() -> Self {
         let shared = Arc::new(SharedState::default());
         Self {
@@ -37,9 +37,9 @@ impl Default for FruityDancer {
     }
 }
 
-impl Plugin for FruityDancer {
-    const NAME: &'static str = "Fruity Dancer";
-    const VENDOR: &'static str = "Fruity Dancer";
+impl Plugin for FossyDancer {
+    const NAME: &'static str = "Fossy Dancer";
+    const VENDOR: &'static str = "Fossy Dancer";
     const URL: &'static str = "";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
@@ -157,8 +157,8 @@ impl MidiRouting {
     }
 }
 
-impl ClapPlugin for FruityDancer {
-    const CLAP_ID: &'static str = "org.fruity-dancer.fruity-dancer";
+impl ClapPlugin for FossyDancer {
+    const CLAP_ID: &'static str = "org.fossy-dancer.fossy-dancer";
     const CLAP_DESCRIPTION: Option<&'static str> =
         Some("A tempo-synced dancer that plays Fruity Dance-style sprite sheets");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
@@ -170,14 +170,14 @@ impl ClapPlugin for FruityDancer {
     ];
 }
 
-impl Vst3Plugin for FruityDancer {
-    const VST3_CLASS_ID: [u8; 16] = *b"FruityDancerNiHP";
+impl Vst3Plugin for FossyDancer {
+    const VST3_CLASS_ID: [u8; 16] = *b"FossyDancer-NiHP";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
         &[Vst3SubCategory::Fx, Vst3SubCategory::Tools];
 }
 
-nih_export_clap!(FruityDancer);
-nih_export_vst3!(FruityDancer);
+nih_export_clap!(FossyDancer);
+nih_export_vst3!(FossyDancer);
 
 #[cfg(test)]
 mod tests {

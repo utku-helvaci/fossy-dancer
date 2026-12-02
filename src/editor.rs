@@ -29,7 +29,7 @@ pub fn create(params: Arc<DancerParams>, shared: Arc<SharedState>) -> Option<Box
         Stage::new(params, shared),
         |_ctx, stage| stage.opened(),
         move |ctx, setter, stage| {
-            ResizableWindow::new("fruity-dancer")
+            ResizableWindow::new("fossy-dancer")
                 .min_size(vec2(240.0, 240.0))
                 .show(ctx, egui_state.as_ref(), |ui| stage.ui(ui, setter));
         },
@@ -129,7 +129,7 @@ impl Stage {
         let id = entry.id.clone();
         let slot = result.clone();
         let spawned = std::thread::Builder::new()
-            .name(String::from("fruity-dancer-loader"))
+            .name(String::from("fossy-dancer-loader"))
             .spawn(move || {
                 let loaded = sheet::load(&entry);
                 if let Ok(mut slot) = slot.lock() {

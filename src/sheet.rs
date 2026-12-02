@@ -73,22 +73,22 @@ impl DecodedSheet {
 }
 
 /// The folder that `scripts/install.sh` copies dancers into:
-/// `$XDG_DATA_HOME/fruity-dancer/dancers`, usually `~/.local/share/fruity-dancer/dancers`.
+/// `$XDG_DATA_HOME/fossy-dancer/dancers`, usually `~/.local/share/fossy-dancer/dancers`.
 pub fn user_dancer_dir() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
         .unwrap_or_else(std::env::temp_dir)
-        .join("fruity-dancer")
+        .join("fossy-dancer")
         .join("dancers")
 }
 
-/// Folders searched for sprite sheets, in priority order: those listed in `$FRUITY_DANCER_PATH`
-/// (separated by `:`), then [`user_dancer_dir`], then `fruity-dancer/dancers` in the system data
+/// Folders searched for sprite sheets, in priority order: those listed in `$FOSSY_DANCER_PATH`
+/// (separated by `:`), then [`user_dancer_dir`], then `fossy-dancer/dancers` in the system data
 /// folders (`$XDG_DATA_DIRS`, by default `/usr/local/share` and `/usr/share`).
 pub fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("FRUITY_DANCER_PATH")
+    let mut dirs: Vec<PathBuf> = std::env::var_os("FOSSY_DANCER_PATH")
         .map(|paths| {
             std::env::split_paths(&paths)
                 .filter(|path| !path.as_os_str().is_empty())
@@ -103,7 +103,7 @@ pub fn search_dirs() -> Vec<PathBuf> {
     dirs.extend(
         std::env::split_paths(&data_dirs)
             .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join("fruity-dancer").join("dancers")),
+            .map(|dir| dir.join("fossy-dancer").join("dancers")),
     );
     dirs
 }
@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn scans_nested_folders_and_pairs_text_files() {
-        let root = std::env::temp_dir().join(format!("fruity-dancer-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("fossy-dancer-test-{}", std::process::id()));
         let nested = root.join("SpinBird");
         std::fs::create_dir_all(&nested).unwrap();
         RgbaImage::new(16, 2).save(nested.join("SpinBird.png")).unwrap();

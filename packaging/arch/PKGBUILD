@@ -1,6 +1,6 @@
 # Maintainer: Your Name <you at example dot com>
 #
-# Builds Fruity Dancer from the checkout this file is in, including uncommitted changes:
+# Builds Fossy Dancer from the checkout this file is in, including uncommitted changes:
 #
 #   cd packaging/arch && makepkg -si
 #
@@ -8,13 +8,13 @@
 # AUR, switch to a git source (and a -git package) once the repository is public, and set url.
 # Dancer artwork is not packaged; see the README.
 
-pkgname=fruity-dancer
+pkgname=fossy-dancer
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Tempo-synced dancing character plugin (CLAP, VST3, standalone) for Fruity Dance-style sprite sheets'
 arch=('x86_64')
 url=''
-license=('unknown')
+license=('GPL-3.0-or-later')
 groups=('clap-plugins' 'pro-audio' 'vst3-plugins')
 depends=('alsa-lib' 'glibc' 'libgcc' 'libgl' 'libx11' 'libxcb')
 makedepends=('cargo')
@@ -48,22 +48,22 @@ prepare() {
 
 build() {
   _cargo_env
-  cargo build --frozen --release --package fruity_dancer --lib --bin fruity_dancer
+  cargo build --frozen --release --package fossy_dancer --lib --bin fossy_dancer
 }
 
 check() {
   _cargo_env
-  cargo test --frozen --release --package fruity_dancer
+  cargo test --frozen --release --package fossy_dancer
 }
 
 package() {
   local release="$srcdir/target/release"
 
   # The same library is both the CLAP and the VST3 plugin.
-  install -Dm755 "$release/libfruity_dancer.so" \
-    "$pkgdir/usr/lib/clap/Fruity Dancer.clap"
-  install -Dm755 "$release/libfruity_dancer.so" \
-    "$pkgdir/usr/lib/vst3/Fruity Dancer.vst3/Contents/$CARCH-linux/Fruity Dancer.so"
-  install -Dm755 "$release/fruity_dancer" "$pkgdir/usr/bin/fruity-dancer"
+  install -Dm755 "$release/libfossy_dancer.so" \
+    "$pkgdir/usr/lib/clap/Fossy Dancer.clap"
+  install -Dm755 "$release/libfossy_dancer.so" \
+    "$pkgdir/usr/lib/vst3/Fossy Dancer.vst3/Contents/$CARCH-linux/Fossy Dancer.so"
+  install -Dm755 "$release/fossy_dancer" "$pkgdir/usr/bin/fossy-dancer"
   install -Dm644 "$_root/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

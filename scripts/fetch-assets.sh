@@ -17,7 +17,7 @@ mkdir -p "$dest" "$cache"
 
 download() { # url file
   curl --fail --location --silent --show-error --retry 3 \
-    --user-agent "fruity-dancer-asset-fetch" --output "$2.part" "$1"
+    --user-agent "fossy-dancer-asset-fetch" --output "$2.part" "$1"
   mv -- "$2.part" "$2"
 }
 
@@ -55,4 +55,4 @@ fi
 echo
 echo "Saved to $dest"
 echo "Run scripts/install.sh to install the plugin and copy these dancers to"
-echo "${XDG_DATA_HOME:-$HOME/.local/share}/fruity-dancer/dancers"
+echo "${XDG_DATA_HOME:-$HOME/.local/share}/fossy-dancer/dancers"

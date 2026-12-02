@@ -1,5 +1,5 @@
 [alias]
-# `cargo xtask bundle fruity_dancer --release` builds the CLAP/VST3/standalone bundles.
+# `cargo xtask bundle fossy_dancer --release` builds the CLAP/VST3/standalone bundles.
 xtask = "run --package xtask --release --"
 
 [resolver]

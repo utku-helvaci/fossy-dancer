@@ -3,11 +3,12 @@ members = ["xtask"]
 resolver = "2"
 
 [package]
-name = "fruity_dancer"
+name = "fossy_dancer"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.80"
 description = "A tempo-synced dancing character plugin (CLAP, VST3 and standalone) that plays Fruity Dance-style sprite sheets"
+license = "GPL-3.0-or-later"
 publish = false
 
 [lib]

@@ -1,4 +1,4 @@
-# Fruity Dancer
+# Fossy Dancer
 
 A character that dances in time with your DAW. It is a Linux plugin (CLAP and VST3, plus a
 standalone app) built with [nih-plug](https://github.com/robbert-vdh/nih-plug). It plays sprite
@@ -37,14 +37,14 @@ You need Rust (stable, 1.80 or newer) and the X11, OpenGL, ALSA and JACK develop
 - Debian/Ubuntu: `sudo apt install libasound2-dev libgl-dev libjack-dev libx11-xcb-dev libxcb1-dev libxcb-dri2-0-dev libxcb-icccm4-dev libxcursor-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev`
 
 ```sh
-cargo xtask bundle fruity_dancer --release   # bundles end up in target/bundled/
+cargo xtask bundle fossy_dancer --release   # bundles end up in target/bundled/
 scripts/fetch-assets.sh                       # optional: download dancers into assets/dancers/
 scripts/install.sh                            # build, then install for the current user
 ```
 
 `install.sh` puts the CLAP plugin in `~/.clap`, the VST3 plugin in `~/.vst3` and the standalone
-app in `~/.local/bin/fruity-dancer`. It also copies `assets/dancers/` to
-`~/.local/share/fruity-dancer/dancers/`.
+app in `~/.local/bin/fossy-dancer`. It also copies `assets/dancers/` to
+`~/.local/share/fossy-dancer/dancers/`.
 
 ### Arch Linux package
 
@@ -56,8 +56,8 @@ makepkg -si
 ```
 
 The package puts the plugins in `/usr/lib/clap` and `/usr/lib/vst3`, and the standalone app in
-`/usr/bin/fruity-dancer`. It contains no dancers: keep them in
-`~/.local/share/fruity-dancer/dancers/`, or in `/usr/share/fruity-dancer/dancers/` for every user.
+`/usr/bin/fossy-dancer`. It contains no dancers: keep them in
+`~/.local/share/fossy-dancer/dancers/`, or in `/usr/share/fossy-dancer/dancers/` for every user.
 If you used `scripts/install.sh` before, delete the copies it made in `~/.clap`, `~/.vst3` and
 `~/.local/bin`, or your DAW will list the plugin twice.
 
@@ -68,7 +68,7 @@ Run the tests with `cargo test`. To see every frame of the built-in dancer, run
 
 ## Using it
 
-1. Add Fruity Dancer to a track and open its window. To pick moves with notes, use a track that
+1. Add Fossy Dancer to a track and open its window. To pick moves with notes, use a track that
    receives MIDI, or route MIDI to it.
 2. Pick a dancer and a move at the top. **Settings** holds everything else.
 3. Draw notes to change moves during the song: C4 (MIDI note 60) is the first move, C#4 the
@@ -79,19 +79,19 @@ At normal speed, one row of 8 frames lasts 2 beats. Speed scales that from 1/4x 
 
 ### Standalone
 
-`fruity-dancer` (or `target/bundled/Fruity Dancer`) runs without a DAW. Run `fruity-dancer
+`fossy-dancer` (or `target/bundled/Fossy Dancer`) runs without a DAW. Run `fossy-dancer
 --help` to see the audio and MIDI options. With `--backend jack` it takes MIDI from JACK and
 follows JACK transport. On PipeWire, start it through `pw-jack`. Otherwise it dances at the tempo
 given with `--tempo`.
 
 ## Dancers
 
-Fruity Dancer looks for sprite sheets in these places, in this order:
+Fossy Dancer looks for sprite sheets in these places, in this order:
 
-1. The folders listed in `$FRUITY_DANCER_PATH`, separated by `:`.
-2. `~/.local/share/fruity-dancer/dancers/` (`$XDG_DATA_HOME/fruity-dancer/dancers/`).
-3. `/usr/local/share/fruity-dancer/dancers/` and `/usr/share/fruity-dancer/dancers/`, or
-   `fruity-dancer/dancers/` in each folder of `$XDG_DATA_DIRS`. These are shared by all users.
+1. The folders listed in `$FOSSY_DANCER_PATH`, separated by `:`.
+2. `~/.local/share/fossy-dancer/dancers/` (`$XDG_DATA_HOME/fossy-dancer/dancers/`).
+3. `/usr/local/share/fossy-dancer/dancers/` and `/usr/share/fossy-dancer/dancers/`, or
+   `fossy-dancer/dancers/` in each folder of `$XDG_DATA_DIRS`. These are shared by all users.
 
 Subfolders are searched too, up to two levels deep. The editor's **Open dancer folder** button
 opens the second folder. Press **Rescan** after adding files. Projects remember a dancer by its
@@ -135,7 +135,11 @@ in release archives.
 - **A dancer is missing.** Check that the image and the text file are in one of the dancer
   folders, then press **Rescan**. Problems with a sheet show up as a message under the controls.
 
-## Licensing notes
+## License
 
-nih-plug itself is ISC-licensed, but the VST3 bindings it uses are GPLv3. VST3 builds you
-distribute therefore need to comply with the GPLv3.
+Fossy Dancer is free software under the GNU General Public License, version 3 or (at your
+option) any later version. See [LICENSE](LICENSE). The GPLv3 also covers the VST3 bindings
+that nih-plug uses.
+
+The license covers this repository only. Dancer artwork downloaded by
+`scripts/fetch-assets.sh` belongs to its authors and is not covered by it.
