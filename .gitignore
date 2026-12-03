@@ -9,3 +9,6 @@
 /packaging/arch/pkg/
 /packaging/arch/*.pkg.tar*
 /packaging/arch/*.log
+
+# Release archives from scripts/build-windows.sh.
+/dist/

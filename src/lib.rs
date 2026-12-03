@@ -1,17 +1,24 @@
 //! Fossy Dancer: a character that dances in time with the host, drawn from Fruity Dance-style
-//! sprite sheets. Audio and MIDI pass straight through, so it can sit anywhere in a chain.
+//! sprite sheets or VRM models. Audio and MIDI pass straight through, so it can sit anywhere in
+//! a chain. The dancer can also dance on the desktop, in a transparent window of its own.
 
 use nih_plug::prelude::*;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 mod builtin;
+mod catalog;
+mod dancer;
+mod desktop;
 mod editor;
 mod params;
 mod sheet;
 mod shared;
+mod stage;
 mod sysex;
+mod vrm;
 
+use desktop::supervisor::DesktopDancer;
 pub use params::DancerParams;
 use params::MAX_MOVES;
 use shared::{SharedState, DEFAULT_TEMPO};
@@ -20,6 +27,7 @@ use sysex::RawSysEx;
 pub struct FossyDancer {
     params: Arc<DancerParams>,
     shared: Arc<SharedState>,
+    desktop: Arc<DesktopDancer>,
     sample_rate: f64,
     /// Beat position used when the host reports a tempo but no song position.
     free_beat: f64,
@@ -28,8 +36,10 @@ pub struct FossyDancer {
 impl Default for FossyDancer {
     fn default() -> Self {
         let shared = Arc::new(SharedState::default());
+        let params = Arc::new(DancerParams::new(shared.clone()));
         Self {
-            params: Arc::new(DancerParams::new(shared.clone())),
+            desktop: Arc::new(DesktopDancer::new(params.clone(), shared.clone())),
+            params,
             shared,
             sample_rate: 44_100.0,
             free_beat: 0.0,
@@ -70,7 +80,7 @@ impl Plugin for FossyDancer {
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
-        editor::create(self.params.clone(), self.shared.clone())
+        editor::create(self.params.clone(), self.shared.clone(), self.desktop.clone())
     }
 
     fn initialize(
@@ -83,7 +93,9 @@ impl Plugin for FossyDancer {
         // Lets the host show move names for the Move parameter even if the editor never opens.
         // This only reads the small text file next to the sprite sheet.
         self.shared
-            .set_move_names(sheet::move_names(&self.params.selected_dancer()));
+            .set_move_names(dancer::move_names(&self.params.selected_dancer()));
+        // Projects saved with the dancer on the desktop bring it back.
+        self.desktop.sync();
         true
     }
 
@@ -126,6 +138,33 @@ impl Plugin for FossyDancer {
 
         // Keep receiving blocks during silence so the dancer keeps following the transport.
         ProcessStatus::KeepAlive
+    }
+}
+
+impl Drop for FossyDancer {
+    fn drop(&mut self) {
+        self.desktop.stop();
+    }
+}
+
+/// Entry points for the standalone app in `src/main.rs`.
+pub mod app {
+    /// The first argument that makes the app the desktop dancer's helper process.
+    pub use crate::desktop::HELPER_FLAG;
+
+    /// Runs the desktop dancer window. `args` are the arguments after [`HELPER_FLAG`].
+    pub fn run_desktop_helper(args: &[String]) -> i32 {
+        crate::desktop::window::run(args)
+    }
+
+    /// Tells the plugin code it runs in the standalone app, which is its own helper.
+    pub fn set_standalone_executable(executable: std::path::PathBuf) {
+        crate::desktop::supervisor::set_standalone_executable(executable);
+    }
+
+    /// Starts with the dancer on the desktop.
+    pub fn show_on_desktop_at_start() {
+        crate::params::show_on_desktop_at_start();
     }
 }
 

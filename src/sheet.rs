@@ -1,14 +1,13 @@
-//! Finding, reading and slicing Fruity Dance-style sprite sheets.
+//! Reading and slicing Fruity Dance-style sprite sheets.
 //!
 //! A sheet is an image eight cells wide with one row per animation, and every cell has the same
 //! size. A text file with the same name lists one row name per line. A last row named "Held" is the
 //! animation played while the dancer is held with the mouse; every other row is a dance move.
 
 use crate::builtin;
-use crate::params::BUILTIN_DANCER;
+use crate::catalog::DancerEntry;
 use image::{imageops, RgbaImage};
 use nih_plug_egui::egui::ColorImage;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,36 +15,9 @@ pub const FRAMES_PER_ROW: usize = 8;
 
 /// Larger cells are scaled down while loading, to bound memory use and texture uploads.
 const MAX_CELL_SIDE: u32 = 512;
-const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "bmp", "gif"];
-/// How many levels of subfolders of a dancer folder are searched.
-const MAX_SCAN_DEPTH: usize = 2;
 /// Cell proportions of Fruity Dance's own sheets (110x128 and 220x256), used to guess the row
 /// count of a sheet that comes without a text file.
 const TYPICAL_CELL_ASPECT: f64 = 1.16;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SheetEntry {
-    /// What a project stores: the image's file name without extension, or [`BUILTIN_DANCER`].
-    pub id: String,
-    /// The image file, or `None` for the built-in dancer.
-    pub path: Option<PathBuf>,
-}
-
-impl SheetEntry {
-    pub fn builtin() -> Self {
-        Self {
-            id: BUILTIN_DANCER.to_owned(),
-            path: None,
-        }
-    }
-
-    pub fn label(&self) -> String {
-        match self.path {
-            None => builtin::NAME.to_owned(),
-            Some(_) => self.id.replace('_', " "),
-        }
-    }
-}
 
 pub struct Row {
     pub name: String,
@@ -72,115 +44,12 @@ impl DecodedSheet {
     }
 }
 
-/// The folder that `scripts/install.sh` copies dancers into:
-/// `$XDG_DATA_HOME/fossy-dancer/dancers`, usually `~/.local/share/fossy-dancer/dancers`.
-pub fn user_dancer_dir() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("fossy-dancer")
-        .join("dancers")
-}
-
-/// Folders searched for sprite sheets, in priority order: those listed in `$FOSSY_DANCER_PATH`
-/// (separated by `:`), then [`user_dancer_dir`], then `fossy-dancer/dancers` in the system data
-/// folders (`$XDG_DATA_DIRS`, by default `/usr/local/share` and `/usr/share`).
-pub fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("FOSSY_DANCER_PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths)
-                .filter(|path| !path.as_os_str().is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    dirs.push(user_dancer_dir());
-
-    let data_dirs = std::env::var_os("XDG_DATA_DIRS")
-        .filter(|dirs| !dirs.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    dirs.extend(
-        std::env::split_paths(&data_dirs)
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join("fossy-dancer").join("dancers")),
-    );
-    dirs
-}
-
-/// The built-in dancer followed by every sprite sheet in the search folders.
-pub fn scan() -> Vec<SheetEntry> {
-    scan_dirs(&search_dirs())
-}
-
-/// When two sheets have the same name, the one found first wins, so projects always pick the
-/// same file.
-fn scan_dirs(dirs: &[PathBuf]) -> Vec<SheetEntry> {
-    let mut entries = vec![SheetEntry::builtin()];
-    let mut seen = HashSet::new();
-    for dir in dirs {
-        let mut images = Vec::new();
-        collect_images(dir, 0, &mut images);
-        images.sort_by_cached_key(|path| path.to_string_lossy().to_lowercase());
-
-        for path in images {
-            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            if id != BUILTIN_DANCER && seen.insert(id.to_owned()) {
-                entries.push(SheetEntry {
-                    id: id.to_owned(),
-                    path: Some(path),
-                });
-            }
-        }
-    }
-
-    entries
-}
-
-fn collect_images(dir: &Path, depth: usize, images: &mut Vec<PathBuf>) {
-    let Ok(read_dir) = std::fs::read_dir(dir) else {
-        return;
-    };
-
-    for entry in read_dir.flatten() {
-        if entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-
-        let path = entry.path();
-        if path.is_dir() {
-            if depth < MAX_SCAN_DEPTH {
-                collect_images(&path, depth + 1, images);
-            }
-        } else if has_image_extension(&path) {
-            images.push(path);
-        }
-    }
-}
-
-fn has_image_extension(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            IMAGE_EXTENSIONS
-                .iter()
-                .any(|known| ext.eq_ignore_ascii_case(known))
-        })
-}
-
-/// The dance move names of a dancer, from its text file alone (the image is not decoded).
-pub fn move_names(id: &str) -> Vec<String> {
-    let names = if id == BUILTIN_DANCER {
-        builtin::ROW_NAMES.iter().map(|&name| name.to_owned()).collect()
-    } else {
-        scan()
-            .into_iter()
-            .find(|entry| entry.id == id)
-            .and_then(|entry| entry.path)
-            .and_then(|path| read_row_names(&path))
-            .unwrap_or_default()
+/// The dance move names of a sheet, from its text file alone (the image is not decoded). `None`
+/// means the built-in dancer.
+pub fn move_names(image: Option<&Path>) -> Vec<String> {
+    let names = match image {
+        None => builtin::ROW_NAMES.iter().map(|&name| name.to_owned()).collect(),
+        Some(path) => read_row_names(path).unwrap_or_default(),
     };
 
     let (_, move_rows) = classify_rows(&names);
@@ -188,7 +57,7 @@ pub fn move_names(id: &str) -> Vec<String> {
 }
 
 /// Decodes and slices a sheet. Slow for big images: call it off the GUI thread.
-pub fn load(entry: &SheetEntry) -> Result<DecodedSheet, String> {
+pub fn load(entry: &DancerEntry) -> Result<DecodedSheet, String> {
     match &entry.path {
         None => {
             let (image, names) = builtin::sheet();
@@ -387,6 +256,7 @@ fn slice(id: &str, image: &RgbaImage, layout: Layout) -> DecodedSheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog;
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|&name| name.to_owned()).collect()
@@ -471,18 +341,21 @@ mod tests {
 
     #[test]
     fn the_builtin_dancer_loads() {
-        let sheet = load(&SheetEntry::builtin()).unwrap();
+        let sheet = load(&DancerEntry::builtin()).unwrap();
         assert_eq!(sheet.rows.len(), builtin::ROW_NAMES.len());
         assert_eq!(sheet.held_row, Some(builtin::ROW_NAMES.len() - 1));
         assert!(sheet.warning.is_none());
-        assert_eq!(move_names(BUILTIN_DANCER), sheet.move_names());
+        assert_eq!(move_names(None), sheet.move_names());
     }
 
     /// Checks whatever `scripts/fetch-assets.sh` downloaded. Passes trivially on a fresh clone.
     #[test]
     fn loads_downloaded_sheets() {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/dancers");
-        for entry in scan_dirs(&[assets]).into_iter().skip(1) {
+        let sheets = catalog::scan_dirs(&[assets])
+            .into_iter()
+            .filter(|entry| entry.kind() == catalog::Kind::Sheet);
+        for entry in sheets {
             let sheet = load(&entry).unwrap_or_else(|err| panic!("{}: {err}", entry.id));
             assert!(sheet.warning.is_none(), "{}: {:?}", entry.id, sheet.warning);
             assert!(!sheet.move_rows.is_empty(), "{}", entry.id);
@@ -493,22 +366,21 @@ mod tests {
     }
 
     #[test]
-    fn scans_nested_folders_and_pairs_text_files() {
-        let root = std::env::temp_dir().join(format!("fossy-dancer-test-{}", std::process::id()));
-        let nested = root.join("SpinBird");
-        std::fs::create_dir_all(&nested).unwrap();
-        RgbaImage::new(16, 2).save(nested.join("SpinBird.png")).unwrap();
-        std::fs::write(nested.join("SpinBird.TXT"), "Spin\r\nHeld").unwrap();
-        RgbaImage::new(16, 1).save(root.join("Other.png")).unwrap();
-        std::fs::write(root.join("notes.md"), "not a sheet").unwrap();
+    fn pairs_text_files_case_insensitively() {
+        let root = std::env::temp_dir().join(format!("fossy-dancer-sheet-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let image = root.join("SpinBird.png");
+        RgbaImage::new(16, 2).save(&image).unwrap();
+        std::fs::write(root.join("SpinBird.TXT"), "Spin\r\nHeld").unwrap();
 
-        let entries = scan_dirs(&[root.clone(), root.clone()]);
-        let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-        assert_eq!(ids, vec![BUILTIN_DANCER, "Other", "SpinBird"]);
-
-        let spin_bird = load(&entries[2]).unwrap();
+        let entry = DancerEntry {
+            id: String::from("SpinBird"),
+            path: Some(image.clone()),
+        };
+        let spin_bird = load(&entry).unwrap();
         assert_eq!(spin_bird.move_names(), names(&["Spin"]));
         assert_eq!(spin_bird.held_row, Some(1));
+        assert_eq!(move_names(Some(&image)), names(&["Spin"]));
 
         std::fs::remove_dir_all(&root).unwrap();
     }

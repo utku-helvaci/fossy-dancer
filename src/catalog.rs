@@ -1,0 +1,277 @@
+//! Finding dancers: the built-in dancer, sprite sheets and VRM models in the dancer folders.
+
+use crate::builtin;
+use crate::params::BUILTIN_DANCER;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "bmp", "gif"];
+const MODEL_EXTENSION: &str = "vrm";
+/// How many levels of subfolders of a dancer folder are searched.
+const MAX_SCAN_DEPTH: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Builtin,
+    Sheet,
+    Model,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DancerEntry {
+    /// What a project stores: [`BUILTIN_DANCER`], a sheet's file name without extension, or a VRM
+    /// model's file name with its `.vrm` extension (so `Name.png` and `Name.vrm` can coexist).
+    pub id: String,
+    /// The image or model file, or `None` for the built-in dancer.
+    pub path: Option<PathBuf>,
+}
+
+impl DancerEntry {
+    pub fn builtin() -> Self {
+        Self {
+            id: BUILTIN_DANCER.to_owned(),
+            path: None,
+        }
+    }
+
+    pub fn kind(&self) -> Kind {
+        kind_of(&self.id)
+    }
+
+    pub fn label(&self) -> String {
+        match self.kind() {
+            Kind::Builtin => builtin::NAME.to_owned(),
+            Kind::Sheet => self.id.replace('_', " "),
+            Kind::Model => format!("{} (3D)", model_stem(&self.id).replace('_', " ")),
+        }
+    }
+}
+
+/// What kind of dancer an id names, without looking at the disk.
+pub fn kind_of(id: &str) -> Kind {
+    if id == BUILTIN_DANCER {
+        Kind::Builtin
+    } else if has_extension(Path::new(id), &[MODEL_EXTENSION]) {
+        Kind::Model
+    } else {
+        Kind::Sheet
+    }
+}
+
+/// A model id without its `.vrm` extension.
+fn model_stem(id: &str) -> &str {
+    Path::new(id)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(id)
+}
+
+/// The folder that the install scripts copy dancers into, and that "Open dancer folder" opens:
+/// `$XDG_DATA_HOME/fossy-dancer/dancers` (usually `~/.local/share/fossy-dancer/dancers`) on Linux,
+/// `%APPDATA%\Fossy Dancer\dancers` on Windows.
+pub fn user_dancer_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        absolute_env_dir("APPDATA")
+            .or_else(|| absolute_env_dir("USERPROFILE").map(|home| home.join("AppData\\Roaming")))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Fossy Dancer")
+            .join("dancers")
+    }
+    #[cfg(not(windows))]
+    {
+        absolute_env_dir("XDG_DATA_HOME")
+            .or_else(|| absolute_env_dir("HOME").map(|home| home.join(".local/share")))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("fossy-dancer")
+            .join("dancers")
+    }
+}
+
+/// Folders shared by all users: `fossy-dancer/dancers` in each folder of `$XDG_DATA_DIRS` (by
+/// default `/usr/local/share` and `/usr/share`) on Linux, `%PROGRAMDATA%\Fossy Dancer\dancers` on
+/// Windows.
+fn system_dancer_dirs() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        absolute_env_dir("PROGRAMDATA")
+            .map(|dir| dir.join("Fossy Dancer").join("dancers"))
+            .into_iter()
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let data_dirs = std::env::var_os("XDG_DATA_DIRS")
+            .filter(|dirs| !dirs.is_empty())
+            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        std::env::split_paths(&data_dirs)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("fossy-dancer").join("dancers"))
+            .collect()
+    }
+}
+
+fn absolute_env_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// Folders searched for dancers, in priority order: those listed in `$FOSSY_DANCER_PATH`
+/// (separated by `:`, or `;` on Windows), then [`user_dancer_dir`], then the shared folders.
+pub fn search_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("FOSSY_DANCER_PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths)
+                .filter(|path| !path.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    dirs.push(user_dancer_dir());
+    dirs.extend(system_dancer_dirs());
+    dirs
+}
+
+/// The built-in dancer followed by every sprite sheet and model in the search folders.
+pub fn scan() -> Vec<DancerEntry> {
+    scan_dirs(&search_dirs())
+}
+
+/// The entry with this id, if the dancer folders have it.
+pub fn find(id: &str) -> Option<DancerEntry> {
+    if id == BUILTIN_DANCER {
+        return Some(DancerEntry::builtin());
+    }
+    scan().into_iter().find(|entry| entry.id == id)
+}
+
+/// When two dancers have the same id, the one found first wins, so projects always pick the
+/// same file.
+pub fn scan_dirs(dirs: &[PathBuf]) -> Vec<DancerEntry> {
+    let mut entries = vec![DancerEntry::builtin()];
+    let mut seen = HashSet::new();
+    for dir in dirs {
+        let mut files = Vec::new();
+        collect_dancers(dir, 0, &mut files);
+        files.sort_by_cached_key(|path| path.to_string_lossy().to_lowercase());
+
+        for path in files {
+            let Some(id) = id_for(&path) else {
+                continue;
+            };
+            if id != BUILTIN_DANCER && seen.insert(id.clone()) {
+                entries.push(DancerEntry {
+                    id,
+                    path: Some(path),
+                });
+            }
+        }
+    }
+
+    entries
+}
+
+fn id_for(path: &Path) -> Option<String> {
+    if has_extension(path, &[MODEL_EXTENSION]) {
+        let stem = path.file_stem()?.to_str()?;
+        Some(format!("{stem}.{MODEL_EXTENSION}"))
+    } else {
+        Some(path.file_stem()?.to_str()?.to_owned())
+    }
+}
+
+fn collect_dancers(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return;
+    };
+
+    for entry in read_dir.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+
+        let path = entry.path();
+        if path.is_dir() {
+            if depth < MAX_SCAN_DEPTH {
+                collect_dancers(&path, depth + 1, files);
+            }
+        } else if has_extension(&path, &IMAGE_EXTENSIONS) || has_extension(&path, &[MODEL_EXTENSION])
+        {
+            files.push(path);
+        }
+    }
+}
+
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| extensions.iter().any(|known| ext.eq_ignore_ascii_case(known)))
+}
+
+/// The path with the home folder shortened to `~` (on Windows, the full path).
+pub fn display_path(path: &Path) -> String {
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if let Some(relative) = home.as_deref().and_then(|home| path.strip_prefix(home).ok()) {
+            return format!("~/{}", relative.display());
+        }
+    }
+    path.display().to_string()
+}
+
+/// Shows a folder in the system's file manager, creating it first if needed.
+pub fn open_folder(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|err| format!("Could not create {}: {err}", dir.display()))?;
+
+    #[cfg(windows)]
+    let opener = "explorer";
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let opener = "xdg-open";
+
+    match std::process::Command::new(opener).arg(dir).spawn() {
+        // Reap the child so it does not linger as a zombie.
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+            Ok(())
+        }
+        Err(err) => Err(format!("Could not open {}: {err}", dir.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::RgbaImage;
+
+    #[test]
+    fn scans_nested_folders_and_tells_sheets_from_models() {
+        let root = std::env::temp_dir().join(format!("fossy-dancer-catalog-{}", std::process::id()));
+        let nested = root.join("SpinBird");
+        std::fs::create_dir_all(&nested).unwrap();
+        RgbaImage::new(16, 2).save(nested.join("SpinBird.png")).unwrap();
+        std::fs::write(nested.join("SpinBird.TXT"), "Spin\r\nHeld").unwrap();
+        RgbaImage::new(16, 1).save(root.join("Other.png")).unwrap();
+        std::fs::write(root.join("Other.VRM"), "not really a model").unwrap();
+        std::fs::write(root.join("notes.md"), "not a dancer").unwrap();
+
+        let entries = scan_dirs(&[root.clone(), root.clone()]);
+        let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(ids, vec![BUILTIN_DANCER, "Other", "Other.vrm", "SpinBird"]);
+        let kinds: Vec<Kind> = entries.iter().map(DancerEntry::kind).collect();
+        assert_eq!(kinds, vec![Kind::Builtin, Kind::Sheet, Kind::Model, Kind::Sheet]);
+        assert_eq!(entries[2].label(), "Other (3D)");
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn ids_tell_their_kind() {
+        assert_eq!(kind_of(BUILTIN_DANCER), Kind::Builtin);
+        assert_eq!(kind_of("FL Chan HD"), Kind::Sheet);
+        assert_eq!(kind_of("Seed-san.vrm"), Kind::Model);
+        assert_eq!(kind_of("Shouty.VRM"), Kind::Model);
+    }
+}

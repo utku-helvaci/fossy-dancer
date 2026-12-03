@@ -6,19 +6,22 @@
 #
 # Because it reads the checkout through $startdir, it cannot build in a clean chroot. For the
 # AUR, switch to a git source (and a -git package) once the repository is public, and set url.
-# Dancer artwork is not packaged; see the README.
+# Dancer artwork and models are not packaged; see the README.
 
 pkgname=fossy-dancer
 pkgver=0.1.0
 pkgrel=1
-pkgdesc='Tempo-synced dancing character plugin (CLAP, VST3, standalone) for Fruity Dance-style sprite sheets'
+pkgdesc='Tempo-synced dancing character plugin (CLAP, VST3, standalone) for Fruity Dance-style sprite sheets and VRM models'
 arch=('x86_64')
 url=''
 license=('GPL-3.0-or-later')
 groups=('clap-plugins' 'pro-audio' 'vst3-plugins')
-depends=('alsa-lib' 'glibc' 'libgcc' 'libgl' 'libx11' 'libxcb')
+# The desktop dancer loads libEGL, libxkbcommon-x11, libXcursor, libXi and libXrender at runtime.
+depends=('alsa-lib' 'glibc' 'libegl' 'libgcc' 'libgl' 'libx11' 'libxcb' 'libxcursor' 'libxi'
+         'libxkbcommon-x11' 'libxrender')
 makedepends=('cargo')
-optdepends=('jack: JACK audio, MIDI and transport for the standalone app')
+optdepends=('jack: JACK audio, MIDI and transport for the standalone app'
+            'wayland: desktop dancer on Wayland sessions without XWayland')
 # Cargo's release profile already strips symbols, so a debug package would be empty.
 options=('!debug')
 

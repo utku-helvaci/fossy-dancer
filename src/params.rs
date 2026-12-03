@@ -1,8 +1,17 @@
+use crate::desktop::DesktopSettings;
 use crate::shared::SharedState;
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
-use std::sync::atomic::Ordering;
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+
+/// Set by the standalone app's `--desktop` option: new instances start out on the desktop.
+static DESKTOP_AT_START: AtomicBool = AtomicBool::new(false);
+
+pub fn show_on_desktop_at_start() {
+    DESKTOP_AT_START.store(true, Ordering::Relaxed);
+}
 
 /// Range of the Move parameter and of the notes that select moves. A dancer with fewer moves
 /// wraps around.
@@ -38,7 +47,7 @@ impl Speed {
 }
 
 /// What the dancer does while the host transport is stopped.
-#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StoppedMode {
     /// Loop the first row, which Fruity Dance sheets use as the waiting animation.
     #[name = "Idle (first row)"]
@@ -77,6 +86,8 @@ pub struct DancerParams {
     pub offset: Arc<RwLock<(f32, f32)>>,
     #[persist = "show-controls"]
     pub show_controls: Arc<RwLock<bool>>,
+    #[persist = "desktop"]
+    pub desktop: Arc<RwLock<DesktopSettings>>,
 
     #[id = "move"]
     pub dance_move: IntParam,
@@ -120,6 +131,10 @@ impl DancerParams {
             dancer: Arc::new(RwLock::new(BUILTIN_DANCER.to_owned())),
             offset: Arc::new(RwLock::new((0.0, 0.0))),
             show_controls: Arc::new(RwLock::new(true)),
+            desktop: Arc::new(RwLock::new(DesktopSettings {
+                shown: DESKTOP_AT_START.load(Ordering::Relaxed),
+                ..DesktopSettings::default()
+            })),
 
             dance_move: IntParam::new(
                 "Move",
@@ -173,6 +188,13 @@ impl DancerParams {
             background: EnumParam::new("Background", Background::Dark).non_automatable(),
             pixel_art: BoolParam::new("Pixel art", false).non_automatable(),
         }
+    }
+
+    pub fn desktop_settings(&self) -> DesktopSettings {
+        self.desktop
+            .read()
+            .map(|settings| settings.clone())
+            .unwrap_or_default()
     }
 
     pub fn selected_dancer(&self) -> String {
