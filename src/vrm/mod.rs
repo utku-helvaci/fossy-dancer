@@ -13,7 +13,8 @@ pub mod model;
 pub mod performer;
 pub mod render;
 pub mod rig;
-#[cfg(test)]
+// Renders through EGL, which macOS does not have.
+#[cfg(all(test, not(target_os = "macos")))]
 mod snapshot;
 mod spring;
 
