@@ -1,7 +1,7 @@
 # Fossy Dancer
 
-A character that dances in time with your DAW. It is a plugin for Linux and Windows (CLAP and
-VST3, plus a standalone app) built with [nih-plug](https://github.com/robbert-vdh/nih-plug). It
+A character that dances in time with your DAW. It is a plugin for Linux, Windows and macOS (CLAP
+and VST3, plus a standalone app) built with [nih-plug](https://github.com/robbert-vdh/nih-plug). It
 plays sprite sheets in the same format as FL Studio's Fruity Dance, so existing Fruity Dance
 dancers work unchanged, and 3D avatars in the VRM format. The dancer can also leave the plugin
 window and dance right on your desktop.
@@ -34,9 +34,49 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
 - A desktop dancer: the dancer in a borderless window with a transparent background, on top of
   your other windows. See [Desktop dancer](#desktop-dancer).
 
+## Installing
+
+Download the archive for your system from the
+[releases page](https://github.com/utku-helvaci/fossy-dancer/releases).
+
+**Linux** (x86_64, glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36 and later): unpack
+`fossy-dancer-<version>-linux-x86_64.tar.gz` and run the `install.sh` inside. It puts the plugins
+in `~/.clap` and `~/.vst3` and the standalone app in `~/.local/bin/fossy-dancer`.
+`install.sh --uninstall` removes them again. On Arch you can build a package instead; see
+[Arch Linux package](#arch-linux-package).
+
+**Windows** (10 and 11, 64-bit): unpack `fossy-dancer-<version>-windows-x86_64.zip`, then:
+
+1. Copy the `Fossy Dancer.vst3` folder to `C:\Program Files\Common Files\VST3\`.
+2. Copy `Fossy Dancer.clap` to `C:\Program Files\Common Files\CLAP\`.
+3. Copy `Fossy Dancer.exe`, the standalone app, to `%LOCALAPPDATA%\Programs\Fossy Dancer\`.
+   The CLAP plugin looks for it there to show the [desktop dancer](#desktop-dancer). The VST3
+   plugin brings its own copy.
+
+The files are not signed, so SmartScreen may warn you the first time you start the app. Choose
+**More info**, then **Run anyway**.
+
+**macOS** (11 and later, Apple silicon and Intel): unpack
+`fossy-dancer-<version>-macos-universal.zip`, then:
+
+1. Move `Fossy Dancer.app` to **Applications**. The plugins look for it there to show the
+   desktop dancer.
+2. Move `Fossy Dancer.clap` to `~/Library/Audio/Plug-Ins/CLAP/` and `Fossy Dancer.vst3` to
+   `~/Library/Audio/Plug-Ins/VST3/`.
+3. The files are not notarized by Apple, so macOS refuses to open them at first. Allow them once
+   in Terminal:
+
+   ```sh
+   xattr -dr com.apple.quarantine "/Applications/Fossy Dancer.app" \
+     ~/Library/Audio/Plug-Ins/CLAP/"Fossy Dancer.clap" ~/Library/Audio/Plug-Ins/VST3/"Fossy Dancer.vst3"
+   ```
+
+The archives contain only the built-in dancer. See [Dancers](#dancers) for where to put others.
+
 ## Building
 
-You need Rust (stable, 1.81 or newer) and the X11, OpenGL, ALSA and JACK development files.
+On Linux you need Rust (stable, 1.81 or newer) and the X11, OpenGL, ALSA and JACK development
+files.
 
 - Arch: `sudo pacman -S --needed base-devel alsa-lib libx11 libxcb libxcursor libxkbcommon mesa pipewire-jack`
 - Debian/Ubuntu: `sudo apt install libasound2-dev libgl-dev libjack-dev libx11-xcb-dev libxcb1-dev libxcb-dri2-0-dev libxcb-icccm4-dev libxcursor-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev`
@@ -65,18 +105,35 @@ sudo pacman -S mingw-w64-gcc        # Debian/Ubuntu: sudo apt install gcc-mingw-
 scripts/build-windows.sh
 ```
 
-This writes `dist/fossy-dancer-<version>-windows-x86_64.zip`. To install it on Windows:
+This writes `dist/fossy-dancer-<version>-windows-x86_64.zip`, which installs as described in
+[Installing](#installing). On Windows itself, install Rust and run
+`cargo xtask bundle fossy_dancer --release`, then `bash scripts/package.sh windows` to pack the
+same archive.
 
-1. Copy the `Fossy Dancer.vst3` folder to `C:\Program Files\Common Files\VST3\`.
-2. Copy `Fossy Dancer.clap` to `C:\Program Files\Common Files\CLAP\`.
-3. Copy `Fossy Dancer.exe`, the standalone app, to `%LOCALAPPDATA%\Programs\Fossy Dancer\`.
-   The CLAP plugin looks for it there to show the [desktop dancer](#desktop-dancer). The VST3
-   plugin brings its own copy.
-4. Put dancers in `%APPDATA%\Fossy Dancer\dancers\`. The **Open dancer folder** button opens
-   it.
+### macOS
 
-The files are not signed, so Windows SmartScreen may warn you the first time you start the
-app.
+Building for macOS needs a Mac with Rust and the Xcode command line tools
+(`xcode-select --install`):
+
+```sh
+rustup target add x86_64-apple-darwin aarch64-apple-darwin
+cargo xtask bundle-universal fossy_dancer --release   # one build for Apple silicon and Intel
+scripts/package.sh macos                              # dist/fossy-dancer-<version>-macos-universal.zip
+```
+
+### Releases
+
+`.github/workflows/build.yml` builds and tests every push on Linux, Windows and macOS. To make a
+release, set the version in `Cargo.toml` (and `pkgver` in the PKGBUILD), commit, and push a tag
+named after it:
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The workflow then packs the Linux, Windows and macOS archives and attaches them to a draft
+release with the notes from `packaging/release-notes.md`. Look it over on GitHub and publish
+it.
 
 ### Arch Linux package
 
@@ -139,8 +196,9 @@ and keeps the same tempo.
 The window is drawn by the standalone app, which the plugin starts in the background and closes
 along with itself. The plugin looks for the app in its own folder, inside its VST3 bundle
 (`Contents/Resources`) and on your `PATH`. On Linux it also checks `~/.local/bin`,
-`/usr/local/bin` and `/usr/bin`, and on Windows `%LOCALAPPDATA%\Programs\Fossy Dancer\`. To use
-another copy, set `FOSSY_DANCER_BIN` to its path.
+`/usr/local/bin` and `/usr/bin`, on Windows `%LOCALAPPDATA%\Programs\Fossy Dancer\`, and on macOS
+`Fossy Dancer.app` in `/Applications` or `~/Applications`. To use another copy, set
+`FOSSY_DANCER_BIN` to its path.
 
 On Linux the window needs a compositor for its transparency; most desktops run one. Under
 Wayland it opens through XWayland, which lets it stay on top and remember where it was. Without
@@ -153,10 +211,12 @@ Fossy Dancer looks for sprite sheets and VRM models in these places, in this ord
 
 1. The folders listed in `$FOSSY_DANCER_PATH`, separated by `:` (`;` on Windows).
 2. `~/.local/share/fossy-dancer/dancers/` (`$XDG_DATA_HOME/fossy-dancer/dancers/`). On Windows
-   it is `%APPDATA%\Fossy Dancer\dancers\`.
+   it is `%APPDATA%\Fossy Dancer\dancers\`, and on macOS
+   `~/Library/Application Support/Fossy Dancer/dancers/`.
 3. `/usr/local/share/fossy-dancer/dancers/` and `/usr/share/fossy-dancer/dancers/`, or
    `fossy-dancer/dancers/` in each folder of `$XDG_DATA_DIRS`. On Windows it is
-   `%PROGRAMDATA%\Fossy Dancer\dancers\`. These are shared by all users.
+   `%PROGRAMDATA%\Fossy Dancer\dancers\`, and on macOS
+   `/Library/Application Support/Fossy Dancer/dancers/`. These are shared by all users.
 
 Subfolders are searched too, up to two levels deep. The editor's **Open dancer folder** button
 opens the second folder. Press **Rescan** after adding files. Projects remember a dancer by its

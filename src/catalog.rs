@@ -68,7 +68,8 @@ fn model_stem(id: &str) -> &str {
 
 /// The folder that the install scripts copy dancers into, and that "Open dancer folder" opens:
 /// `$XDG_DATA_HOME/fossy-dancer/dancers` (usually `~/.local/share/fossy-dancer/dancers`) on Linux,
-/// `%APPDATA%\Fossy Dancer\dancers` on Windows.
+/// `%APPDATA%\Fossy Dancer\dancers` on Windows, `~/Library/Application Support/Fossy
+/// Dancer/dancers` on macOS.
 pub fn user_dancer_dir() -> PathBuf {
     #[cfg(windows)]
     {
@@ -78,7 +79,15 @@ pub fn user_dancer_dir() -> PathBuf {
             .join("Fossy Dancer")
             .join("dancers")
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        absolute_env_dir("HOME")
+            .map(|home| home.join("Library/Application Support"))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Fossy Dancer")
+            .join("dancers")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         absolute_env_dir("XDG_DATA_HOME")
             .or_else(|| absolute_env_dir("HOME").map(|home| home.join(".local/share")))
@@ -90,7 +99,7 @@ pub fn user_dancer_dir() -> PathBuf {
 
 /// Folders shared by all users: `fossy-dancer/dancers` in each folder of `$XDG_DATA_DIRS` (by
 /// default `/usr/local/share` and `/usr/share`) on Linux, `%PROGRAMDATA%\Fossy Dancer\dancers` on
-/// Windows.
+/// Windows, `/Library/Application Support/Fossy Dancer/dancers` on macOS.
 fn system_dancer_dirs() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -99,7 +108,11 @@ fn system_dancer_dirs() -> Vec<PathBuf> {
             .into_iter()
             .collect()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        vec![PathBuf::from("/Library/Application Support/Fossy Dancer/dancers")]
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let data_dirs = std::env::var_os("XDG_DATA_DIRS")
             .filter(|dirs| !dirs.is_empty())

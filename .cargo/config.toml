@@ -5,3 +5,7 @@ xtask = "run --package xtask --release --"
 [resolver]
 # Prefer dependency versions that still build with the `rust-version` in Cargo.toml.
 incompatible-rust-versions = "fallback"
+
+# Link the C runtime into Windows builds made with MSVC, so they need no Visual C++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

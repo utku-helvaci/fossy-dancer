@@ -80,6 +80,12 @@ pub fn run(args: &[String]) -> i32 {
         use winit::platform::x11::EventLoopBuilderExtX11;
         builder.with_x11();
     }
+    // No Dock icon and no menu bar: the dancer is all there is to see.
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        builder.with_activation_policy(ActivationPolicy::Accessory);
+    }
     let event_loop = match builder.build() {
         Ok(event_loop) => event_loop,
         Err(err) => {
@@ -207,6 +213,12 @@ impl App {
         {
             use winit::platform::windows::WindowAttributesExtWindows;
             attributes = attributes.with_skip_taskbar(true);
+        }
+        // A shadow would follow the dancer's outline from the first frame only.
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attributes = attributes.with_has_shadow(false);
         }
 
         let template = ConfigTemplateBuilder::new().with_alpha_size(8).with_transparency(true);
@@ -380,7 +392,7 @@ impl App {
         } else if menu_open || pressed || self.drag.is_some() {
             true
         } else {
-            match (self.cursor.position(), gl.window.inner_position()) {
+            match (self.cursor.position(gl.window.scale_factor()), gl.window.inner_position()) {
                 (Some((x, y)), Ok(origin)) => {
                     let (x, y) = ((x - f64::from(origin.x)) as i32, (y - f64::from(origin.y)) as i32);
                     if x >= 0 && y >= 0 && x < size.width as i32 && y < size.height as i32 {
@@ -433,7 +445,7 @@ impl App {
         };
         match action {
             Action::StartDrag(origin) => match (
-                self.cursor.position(),
+                self.cursor.position(gl.window.scale_factor()),
                 gl.window.inner_position(),
                 gl.window.outer_position(),
             ) {
@@ -502,7 +514,7 @@ impl App {
         let (Some(gl), Some(drag)) = (&self.gl, &mut self.drag) else {
             return;
         };
-        let Some((x, y)) = self.cursor.position() else {
+        let Some((x, y)) = self.cursor.position(gl.window.scale_factor()) else {
             return;
         };
         let target = PhysicalPosition::new(
@@ -659,6 +671,8 @@ mod platform {
         },
         #[cfg(windows)]
         Windows,
+        #[cfg(target_os = "macos")]
+        MacOs,
     }
 
     impl Cursor {
@@ -686,15 +700,22 @@ mod platform {
                 let _ = window;
                 Cursor::Windows
             }
-            #[cfg(not(any(target_os = "linux", windows)))]
+            #[cfg(target_os = "macos")]
+            {
+                let _ = window;
+                Cursor::MacOs
+            }
+            #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
             {
                 let _ = window;
                 Cursor::None
             }
         }
 
-        /// The mouse position on the desktop, in physical pixels.
-        pub fn position(&self) -> Option<(f64, f64)> {
+        /// The mouse position on the desktop, in physical pixels. `scale` is the window's scale
+        /// factor, for systems that report the position in logical units.
+        pub fn position(&self, scale: f64) -> Option<(f64, f64)> {
+            let _ = scale;
             match self {
                 Cursor::None => None,
                 #[cfg(target_os = "linux")]
@@ -711,6 +732,50 @@ mod platform {
                     // SAFETY: GetCursorPos writes one POINT.
                     (unsafe { GetCursorPos(&mut point) } != 0).then(|| (f64::from(point.x), f64::from(point.y)))
                 }
+                #[cfg(target_os = "macos")]
+                Cursor::MacOs => {
+                    // In points, from the top left of the main screen, like the window position
+                    // before scaling.
+                    let (x, y) = macos::mouse_location()?;
+                    Some((x * scale, y * scale))
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    mod macos {
+        use std::ffi::c_void;
+
+        #[repr(C)]
+        struct CGPoint {
+            x: f64,
+            y: f64,
+        }
+
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGEventCreate(source: *const c_void) -> *mut c_void;
+            fn CGEventGetLocation(event: *const c_void) -> CGPoint;
+        }
+
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            fn CFRelease(object: *const c_void);
+        }
+
+        /// Where the mouse is, in points from the top left of the main screen.
+        pub fn mouse_location() -> Option<(f64, f64)> {
+            // SAFETY: an event made without a source only carries the current mouse location.
+            // It is released once read.
+            unsafe {
+                let event = CGEventCreate(std::ptr::null());
+                if event.is_null() {
+                    return None;
+                }
+                let point = CGEventGetLocation(event);
+                CFRelease(event);
+                Some((point.x, point.y))
             }
         }
     }

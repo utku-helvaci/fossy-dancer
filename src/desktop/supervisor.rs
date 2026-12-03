@@ -265,13 +265,17 @@ fn helper_executable() -> Result<PathBuf, String> {
         return Ok(path.clone());
     }
 
+    let own = own_library_path();
     let names: &[&str] = if cfg!(windows) {
         &["Fossy Dancer.exe", "fossy-dancer.exe"]
+    } else if cfg!(target_os = "macos") {
+        // Inside a macOS bundle the plugin's own binary is called "Fossy Dancer".
+        &["fossy-dancer"]
     } else {
         &["fossy-dancer", "Fossy Dancer"]
     };
     let mut dirs = Vec::new();
-    if let Some(dir) = own_library_path().as_deref().and_then(Path::parent) {
+    if let Some(dir) = own.as_deref().and_then(Path::parent) {
         dirs.push(dir.to_path_buf());
         // Inside a VST3 bundle, next to the binary's folder.
         dirs.push(dir.join("..").join("Resources"));
@@ -283,7 +287,9 @@ fn helper_executable() -> Result<PathBuf, String> {
     if let Some(paths) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&paths));
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    dirs.extend(["/usr/local/bin", "/opt/homebrew/bin"].map(PathBuf::from));
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Some(home) = std::env::var_os("HOME") {
             dirs.push(PathBuf::from(home).join(".local/bin"));
@@ -291,19 +297,34 @@ fn helper_executable() -> Result<PathBuf, String> {
         dirs.extend(["/usr/local/bin", "/usr/bin"].map(PathBuf::from));
     }
 
-    dirs.iter()
-        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-        .find(|path| path.is_file())
+    #[allow(unused_mut)]
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    // The app as installed on macOS.
+    #[cfg(target_os = "macos")]
+    {
+        let app = Path::new("Fossy Dancer.app/Contents/MacOS/Fossy Dancer");
+        candidates.push(Path::new("/Applications").join(app));
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(PathBuf::from(home).join("Applications").join(app));
+        }
+    }
+    candidates.extend(dirs.iter().flat_map(|dir| names.iter().map(move |name| dir.join(name))));
+
+    let own = own.and_then(|path| path.canonicalize().ok());
+    candidates
+        .into_iter()
+        .filter(|path| path.is_file())
+        .find(|path| own.is_none() || path.canonicalize().ok() != own)
         .ok_or_else(|| {
             String::from(
-                "Could not find the Fossy Dancer app, which shows the desktop dancer. Install it \
-                 next to the plugin or on your PATH, or set FOSSY_DANCER_BIN to its location.",
+                "Could not find the Fossy Dancer app, which shows the desktop dancer. Install it as \
+                 the README describes, or set FOSSY_DANCER_BIN to its location.",
             )
         })
 }
 
 /// The file this code was loaded from: the plugin library, or the standalone app.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn own_library_path() -> Option<PathBuf> {
     use std::ffi::CStr;
     use std::os::unix::ffi::OsStrExt;
@@ -341,7 +362,7 @@ fn own_library_path() -> Option<PathBuf> {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(unix, windows)))]
 fn own_library_path() -> Option<PathBuf> {
     None
 }
@@ -377,7 +398,7 @@ mod tests {
     #[test]
     fn finds_this_library() {
         let path = own_library_path();
-        if cfg!(any(target_os = "linux", windows)) {
+        if cfg!(any(unix, windows)) {
             assert!(path.is_some_and(|path| path.exists()));
         }
     }
