@@ -94,6 +94,7 @@ pub enum Preset {
     Happy,
     Relaxed,
     Surprised,
+    Sad,
     Aa,
     Oh,
     Blink,
@@ -857,6 +858,7 @@ fn preset_vrm1(name: &str) -> Option<Preset> {
         "happy" => Preset::Happy,
         "relaxed" => Preset::Relaxed,
         "surprised" => Preset::Surprised,
+        "sad" => Preset::Sad,
         "aa" => Preset::Aa,
         "oh" => Preset::Oh,
         "blink" => Preset::Blink,
@@ -868,6 +870,7 @@ fn preset_vrm0(name: &str) -> Option<Preset> {
     Some(match name {
         "joy" => Preset::Happy,
         "fun" => Preset::Relaxed,
+        "sorrow" => Preset::Sad,
         "a" => Preset::Aa,
         "o" => Preset::Oh,
         "blink" => Preset::Blink,
@@ -954,7 +957,7 @@ fn read_vrm0_expressions(
         }
         // VRM 0.x has no overrides, but emotions usually narrow or close the eyes already.
         let override_blink = match preset {
-            Preset::Happy | Preset::Relaxed => BlinkOverride::Blend,
+            Preset::Happy | Preset::Relaxed | Preset::Sad => BlinkOverride::Blend,
             _ => BlinkOverride::None,
         };
         out.insert(

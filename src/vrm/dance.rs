@@ -37,17 +37,31 @@ pub struct Face {
     pub happy: f32,
     pub relaxed: f32,
     pub surprised: f32,
+    pub sad: f32,
     pub aa: f32,
     pub oh: f32,
 }
 
 impl Face {
+    /// The face tinted by the music: `dark` (minor chords, 0 to 1) saddens it, `tense`
+    /// (diminished and augmented chords) surprises it.
+    pub fn with_mood(self, dark: f32, tense: f32) -> Face {
+        Face {
+            happy: self.happy * (1.0 - dark),
+            relaxed: self.relaxed * (1.0 - 0.7 * dark) * (1.0 - 0.5 * tense),
+            sad: self.sad.max(0.5 * dark),
+            surprised: self.surprised.max(0.45 * tense),
+            ..self
+        }
+    }
+
     pub fn blend(&self, other: &Face, amount: f32) -> Face {
         let mix = |a: f32, b: f32| a + (b - a) * amount;
         Face {
             happy: mix(self.happy, other.happy),
             relaxed: mix(self.relaxed, other.relaxed),
             surprised: mix(self.surprised, other.surprised),
+            sad: mix(self.sad, other.sad),
             aa: mix(self.aa, other.aa),
             oh: mix(self.oh, other.oh),
         }

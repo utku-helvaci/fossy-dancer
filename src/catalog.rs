@@ -66,18 +66,16 @@ fn model_stem(id: &str) -> &str {
         .unwrap_or(id)
 }
 
-/// The folder that the install scripts copy dancers into, and that "Open dancer folder" opens:
-/// `$XDG_DATA_HOME/fossy-dancer/dancers` (usually `~/.local/share/fossy-dancer/dancers`) on Linux,
-/// `%APPDATA%\Fossy Dancer\dancers` on Windows, `~/Library/Application Support/Fossy
-/// Dancer/dancers` on macOS.
-pub fn user_dancer_dir() -> PathBuf {
+/// Fossy Dancer's own folder for the current user: `$XDG_DATA_HOME/fossy-dancer` (usually
+/// `~/.local/share/fossy-dancer`) on Linux, `%APPDATA%\Fossy Dancer` on Windows,
+/// `~/Library/Application Support/Fossy Dancer` on macOS.
+pub fn app_data_dir() -> PathBuf {
     #[cfg(windows)]
     {
         absolute_env_dir("APPDATA")
             .or_else(|| absolute_env_dir("USERPROFILE").map(|home| home.join("AppData\\Roaming")))
             .unwrap_or_else(std::env::temp_dir)
             .join("Fossy Dancer")
-            .join("dancers")
     }
     #[cfg(target_os = "macos")]
     {
@@ -85,7 +83,6 @@ pub fn user_dancer_dir() -> PathBuf {
             .map(|home| home.join("Library/Application Support"))
             .unwrap_or_else(std::env::temp_dir)
             .join("Fossy Dancer")
-            .join("dancers")
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -93,8 +90,13 @@ pub fn user_dancer_dir() -> PathBuf {
             .or_else(|| absolute_env_dir("HOME").map(|home| home.join(".local/share")))
             .unwrap_or_else(std::env::temp_dir)
             .join("fossy-dancer")
-            .join("dancers")
     }
+}
+
+/// The folder that the install scripts copy dancers into, and that "Open dancer folder" opens:
+/// `dancers` in [`app_data_dir`].
+pub fn user_dancer_dir() -> PathBuf {
+    app_data_dir().join("dancers")
 }
 
 /// Folders shared by all users: `fossy-dancer/dancers` in each folder of `$XDG_DATA_DIRS` (by

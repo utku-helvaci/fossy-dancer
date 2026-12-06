@@ -2,6 +2,7 @@
 //! time with the music and draws it. The plugin editor and the desktop dancer window both use it,
 //! each with its own OpenGL context.
 
+use crate::harmony::Mood;
 use crate::catalog::{self, DancerEntry, Kind};
 use crate::params::{Background, DancerParams, StoppedMode};
 use crate::sheet::{self, DecodedSheet, FRAMES_PER_ROW};
@@ -44,6 +45,8 @@ pub struct ViewSettings {
     pub pixel_art: bool,
     /// Where the dancer stands, as an offset from the stage center in fractions of its size.
     pub offset: (f32, f32),
+    /// The feel of the chord that plays, when moves follow the harmony. Tints 3D faces.
+    pub mood: Mood,
 }
 
 impl Default for ViewSettings {
@@ -60,6 +63,7 @@ impl Default for ViewSettings {
             when_stopped: StoppedMode::Idle,
             pixel_art: false,
             offset: (0.0, 0.0),
+            mood: Mood::Neutral,
         }
     }
 }
@@ -78,6 +82,11 @@ impl ViewSettings {
             when_stopped: params.when_stopped.value(),
             pixel_art: params.pixel_art.value(),
             offset: params.offset.read().map_or((0.0, 0.0), |offset| *offset),
+            mood: if params.follow_harmony.value() {
+                shared.harmony().chord.map_or(Mood::Neutral, |chord| chord.quality.mood())
+            } else {
+                Mood::Neutral
+            },
         }
     }
 }
@@ -464,6 +473,7 @@ impl DancerView {
                     phase: (position - cycle) as f32,
                     cycle: cycle as i64,
                 };
+                performer.set_mood(settings.mood);
                 let frame = performer.update(row, timing, dt);
                 if let Some(error) = renderer.lock().ok().and_then(|renderer| renderer.error().map(str::to_owned)) {
                     self.status = Some(error);

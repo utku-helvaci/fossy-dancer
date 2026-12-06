@@ -5,11 +5,14 @@ use super::dance::{self, Face, Timing};
 use super::model::{BlinkOverride, Model, Preset};
 use super::rig::{Pose, Rig};
 use super::spring::Springs;
+use crate::harmony::Mood;
 use glam::{Mat4, Quat, Vec3};
 use std::sync::Arc;
 
 /// How long a change of move takes to blend in, in seconds.
 const TRANSITION: f32 = 0.18;
+/// Time constant, in seconds, of the face following the music's mood.
+const MOOD_EASE: f32 = 0.3;
 const BLINK_CLOSING: f32 = 0.06;
 const BLINK_OPENING: f32 = 0.1;
 
@@ -35,6 +38,10 @@ pub struct Performer {
     next_blink: f32,
     random: u32,
     springs_enabled: bool,
+    /// The mood the face is heading for, and how dark and tense it is now (0 to 1).
+    mood: Mood,
+    dark: f32,
+    tense: f32,
 }
 
 impl Performer {
@@ -61,7 +68,15 @@ impl Performer {
             next_blink: 1.5,
             random,
             springs_enabled: true,
+            mood: Mood::Neutral,
+            dark: 0.0,
+            tense: 0.0,
         }
+    }
+
+    /// Sets the mood of the music, which tints the face from the next frame on.
+    pub fn set_mood(&mut self, mood: Mood) {
+        self.mood = mood;
     }
 
     /// Turns the swinging of hair and clothes on or off.
@@ -106,6 +121,12 @@ impl Performer {
             }
         }
         self.last = (pose.clone(), face);
+
+        // Moods ease in and out over about a third of a second.
+        let ease = 1.0 - (-dt / MOOD_EASE).exp();
+        self.dark += (f32::from(u8::from(self.mood == Mood::Dark)) - self.dark) * ease;
+        self.tense += (f32::from(u8::from(self.mood == Mood::Tense)) - self.tense) * ease;
+        let face = face.with_mood(self.dark, self.tense);
 
         let mut locals = self.rest.clone();
         self.rig.apply(&pose, &mut locals, &self.rest);
@@ -169,6 +190,7 @@ impl Performer {
             (Preset::Happy, face.happy),
             (Preset::Relaxed, face.relaxed),
             (Preset::Surprised, face.surprised),
+            (Preset::Sad, face.sad),
             (Preset::Aa, face.aa),
             (Preset::Oh, face.oh),
         ];

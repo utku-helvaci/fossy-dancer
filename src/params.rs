@@ -108,6 +108,9 @@ pub struct DancerParams {
 
     #[id = "notes"]
     pub notes_select_moves: BoolParam,
+    /// Moves follow the chords: each scale degree has its own move.
+    #[id = "harmony"]
+    pub follow_harmony: BoolParam,
     #[id = "base_note"]
     pub base_note: IntParam,
     #[id = "midi_thru"]
@@ -179,6 +182,7 @@ impl DancerParams {
             when_stopped: EnumParam::new("When stopped", StoppedMode::Idle),
 
             notes_select_moves: BoolParam::new("Notes select moves", true),
+            follow_harmony: BoolParam::new("Follow harmony", false),
             base_note: IntParam::new("Base note", 60, IntRange::Linear { min: 0, max: 127 })
                 .with_value_to_string(formatters::v2s_i32_note_formatter())
                 .with_string_to_value(formatters::s2v_i32_note_formatter()),

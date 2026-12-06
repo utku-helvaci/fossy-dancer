@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "fossy_dancer"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.81"
 description = "A tempo-synced dancing character plugin (CLAP, VST3 and standalone) that plays Fruity Dance-style sprite sheets and VRM models"
@@ -31,6 +31,7 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11
 glutin = "0.32"
 glutin-winit = "0.5"
 raw-window-handle = "0.6"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

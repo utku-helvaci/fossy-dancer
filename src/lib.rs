@@ -3,7 +3,7 @@
 //! a chain. The dancer can also dance on the desktop, in a transparent window of its own.
 
 use nih_plug::prelude::*;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 mod builtin;
@@ -11,18 +11,24 @@ mod catalog;
 mod dancer;
 mod desktop;
 mod editor;
+mod harmony;
 mod params;
 mod sheet;
 mod shared;
 mod stage;
 mod sysex;
+mod updates;
 mod vrm;
 
 use desktop::supervisor::DesktopDancer;
+use harmony::Analyzer;
 pub use params::DancerParams;
 use params::MAX_MOVES;
 use shared::{SharedState, DEFAULT_TEMPO};
 use sysex::RawSysEx;
+
+/// Plugin instances alive in this process.
+static INSTANCES: AtomicUsize = AtomicUsize::new(0);
 
 pub struct FossyDancer {
     params: Arc<DancerParams>,
@@ -31,10 +37,14 @@ pub struct FossyDancer {
     sample_rate: f64,
     /// Beat position used when the host reports a tempo but no song position.
     free_beat: f64,
+    harmony: Analyzer,
+    /// The move the harmony last asked for.
+    harmony_move: Option<usize>,
 }
 
 impl Default for FossyDancer {
     fn default() -> Self {
+        INSTANCES.fetch_add(1, Ordering::Relaxed);
         let shared = Arc::new(SharedState::default());
         let params = Arc::new(DancerParams::new(shared.clone()));
         Self {
@@ -43,6 +53,8 @@ impl Default for FossyDancer {
             shared,
             sample_rate: 44_100.0,
             free_beat: 0.0,
+            harmony: Analyzer::default(),
+            harmony_move: None,
         }
     }
 }
@@ -90,6 +102,7 @@ impl Plugin for FossyDancer {
         _context: &mut impl InitContext<Self>,
     ) -> bool {
         self.sample_rate = f64::from(buffer_config.sample_rate);
+        self.harmony.prepare(buffer_config.sample_rate);
         // Lets the host show move names for the Move parameter even if the editor never opens.
         // This only reads the small text file next to the sprite sheet.
         self.shared
@@ -97,6 +110,10 @@ impl Plugin for FossyDancer {
         // Projects saved with the dancer on the desktop bring it back.
         self.desktop.sync();
         true
+    }
+
+    fn reset(&mut self) {
+        self.harmony.all_notes_off();
     }
 
     fn process(
@@ -118,16 +135,22 @@ impl Plugin for FossyDancer {
         self.free_beat = beat + buffer.samples() as f64 / self.sample_rate * tempo / 60.0;
         self.shared.publish(beat, tempo, playing);
 
+        let follow_harmony = self.params.follow_harmony.value();
         let routing = MidiRouting {
             thru: self.params.midi_thru.value(),
-            notes_select_moves: self.params.notes_select_moves.value(),
+            // While moves follow the harmony, notes are chords to listen to.
+            notes_select_moves: self.params.notes_select_moves.value() && !follow_harmony,
             base_note: self.params.base_note.value(),
         };
         while let Some(event) = context.next_event() {
-            if let Some(event) = routing.route(event, &self.shared) {
+            if let Some(event) = routing.route(event, &self.shared, &mut self.harmony) {
                 context.send_event(event);
             }
         }
+
+        // Listen before the audio may be muted below.
+        let seconds = (buffer.samples() as f64 / self.sample_rate) as f32;
+        self.listen(buffer.as_slice_immutable(), seconds, follow_harmony);
 
         // The buffer already holds the input, so leaving it alone passes the audio through.
         if !self.params.audio_thru.value() {
@@ -141,9 +164,37 @@ impl Plugin for FossyDancer {
     }
 }
 
+impl FossyDancer {
+    /// Follows the harmony of this block's notes and audio, when `follow` is on, by switching
+    /// to the move of each new chord's scale degree. Real-time safe.
+    fn listen<C: AsRef<[f32]>>(&mut self, channels: &[C], seconds: f32, follow: bool) {
+        if !follow {
+            self.harmony.idle(seconds);
+            self.shared.set_harmony(harmony::Reading::default());
+            self.harmony_move = None;
+            return;
+        }
+        let reading = self.harmony.process(channels, seconds);
+        self.shared.set_harmony(reading);
+        if let Some(degree) = reading.degree() {
+            let wanted = self.shared.harmony_move(degree);
+            // Only on a change, so a move picked by hand stays until the next chord.
+            if self.harmony_move != Some(wanted) {
+                self.shared.active_move.store(wanted, Ordering::Relaxed);
+                self.harmony_move = Some(wanted);
+            }
+        }
+    }
+}
+
 impl Drop for FossyDancer {
     fn drop(&mut self) {
         self.desktop.stop();
+        // The host may unload the plugin once the last instance is gone, so no thread of ours
+        // may still be running then.
+        if INSTANCES.fetch_sub(1, Ordering::Relaxed) == 1 {
+            updates::finish();
+        }
     }
 }
 
@@ -176,20 +227,27 @@ struct MidiRouting {
 }
 
 impl MidiRouting {
-    /// Lets note-ons pick the dance move, and returns the event if it should go to the MIDI
-    /// output. Real-time safe.
-    fn route<S>(&self, event: NoteEvent<S>, shared: &SharedState) -> Option<NoteEvent<S>> {
+    /// Lets note-ons pick the dance move, tells the harmony analysis which notes sound, and
+    /// returns the event if it should go to the MIDI output. Real-time safe.
+    fn route<S>(&self, event: NoteEvent<S>, shared: &SharedState, harmony: &mut Analyzer) -> Option<NoteEvent<S>> {
         shared.midi_events.fetch_add(1, Ordering::Relaxed);
 
-        if let NoteEvent::NoteOn { note, velocity, .. } = event {
-            if velocity > 0.0 {
+        match event {
+            NoteEvent::NoteOn { note, velocity, .. } if velocity > 0.0 => {
                 shared.last_note.store(i32::from(note), Ordering::Relaxed);
+                harmony.note_on(note, velocity);
 
                 let index = i32::from(note) - self.base_note;
                 if self.notes_select_moves && (0..MAX_MOVES as i32).contains(&index) {
                     shared.active_move.store(index as usize, Ordering::Relaxed);
                 }
             }
+            NoteEvent::NoteOn { note, .. } | NoteEvent::NoteOff { note, .. } | NoteEvent::Choke { note, .. } => {
+                harmony.note_off(note);
+            }
+            // All sound off and all notes off.
+            NoteEvent::MidiCC { cc: 120 | 123, .. } => harmony.all_notes_off(),
+            _ => {}
         }
 
         self.thru.then_some(event)
@@ -241,16 +299,43 @@ mod tests {
     #[test]
     fn notes_from_the_base_note_up_select_moves() {
         let shared = SharedState::default();
-        ROUTING.route(note_on(62, 0.8), &shared);
+        ROUTING.route(note_on(62, 0.8), &shared, &mut Analyzer::default());
         assert_eq!(shared.active_move.load(Ordering::Relaxed), 2);
         assert_eq!(shared.last_note.load(Ordering::Relaxed), 62);
 
         // Below the base note, above the move range, or a zero-velocity note-on: no change.
-        ROUTING.route(note_on(59, 0.8), &shared);
-        ROUTING.route(note_on(60 + MAX_MOVES as u8, 0.8), &shared);
-        ROUTING.route(note_on(60, 0.0), &shared);
+        ROUTING.route(note_on(59, 0.8), &shared, &mut Analyzer::default());
+        ROUTING.route(note_on(60 + MAX_MOVES as u8, 0.8), &shared, &mut Analyzer::default());
+        ROUTING.route(note_on(60, 0.0), &shared, &mut Analyzer::default());
         assert_eq!(shared.active_move.load(Ordering::Relaxed), 2);
         assert_eq!(shared.midi_events.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn chords_pick_moves() {
+        let mut plugin = FossyDancer::default();
+        plugin.harmony.prepare(44_100.0);
+        plugin.shared.set_move_names(vrm::dance::move_names());
+        let names = vrm::dance::move_names();
+        let silence = [[0.0f32; 441]];
+        let mut play = |notes: &[u8]| {
+            for &note in notes {
+                plugin.harmony.note_on(note, 0.8);
+            }
+            for _ in 0..100 {
+                plugin.listen(&silence, 0.01, true);
+            }
+            for &note in notes {
+                plugin.harmony.note_off(note);
+            }
+            names[plugin.shared.active_move.load(Ordering::Relaxed)].clone()
+        };
+        // I, V, vi and IV in C major.
+        assert_eq!(play(&[48, 64, 67]), "Bounce");
+        assert_eq!(play(&[43, 62, 67, 71]), "Raise the roof");
+        assert_eq!(play(&[45, 64, 69, 72]), "Clap");
+        assert_eq!(play(&[41, 65, 69, 72]), "Wave");
+        assert_eq!(play(&[48, 64, 67]), "Bounce");
     }
 
     #[test]
@@ -260,7 +345,7 @@ mod tests {
             notes_select_moves: false,
             ..ROUTING
         };
-        routing.route(note_on(65, 1.0), &shared);
+        routing.route(note_on(65, 1.0), &shared, &mut Analyzer::default());
         assert_eq!(shared.active_move.load(Ordering::Relaxed), 0);
     }
 
@@ -281,14 +366,14 @@ mod tests {
             },
         ];
         for event in events {
-            assert_eq!(ROUTING.route(event, &shared), Some(event));
+            assert_eq!(ROUTING.route(event, &shared, &mut Analyzer::default()), Some(event));
         }
 
         let blocked = MidiRouting {
             thru: false,
             ..ROUTING
         };
-        assert_eq!(blocked.route(note_on(64, 0.5), &shared), None);
+        assert_eq!(blocked.route(note_on(64, 0.5), &shared, &mut Analyzer::default()), None);
         // Even when not passed on, notes still select moves.
         assert_eq!(shared.active_move.load(Ordering::Relaxed), 4);
     }

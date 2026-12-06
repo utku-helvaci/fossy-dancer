@@ -2,6 +2,7 @@
 //! contact sheet per model to `target/vrm-snapshots/`. Run it with
 //! `cargo test --release vrm_snapshots -- --ignored`.
 
+use crate::harmony::Mood;
 use super::dance::{self, Timing};
 use super::model::Model;
 use super::performer::Performer;
@@ -17,7 +18,8 @@ use std::sync::Arc;
 
 /// Knobs for looking closer: `FOSSY_SNAPSHOT_MODEL` (part of a file name),
 /// `FOSSY_SNAPSHOT_ROWS` (like `0,4`), `FOSSY_SNAPSHOT_HEIGHT` (cell height in pixels),
-/// `FOSSY_SNAPSHOT_SPRINGS=0` and `FOSSY_SNAPSHOT_DEVICE` (which EGL device, counted from 0).
+/// `FOSSY_SNAPSHOT_SPRINGS=0`, `FOSSY_SNAPSHOT_DEVICE` (which EGL device, counted from 0) and
+/// `FOSSY_SNAPSHOT_MOOD` (`bright`, `dark` or `tense`).
 fn knob(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
@@ -62,6 +64,12 @@ fn vrm_snapshots() {
         .map(|rows| rows.split(',').filter_map(|row| row.trim().parse().ok()).collect())
         .unwrap_or_else(|| (0..dance::ROW_NAMES.len()).collect());
     let springs = knob("FOSSY_SNAPSHOT_SPRINGS").map_or(true, |value| value != "0");
+    let mood = match knob("FOSSY_SNAPSHOT_MOOD").as_deref() {
+        Some("bright") => Mood::Bright,
+        Some("dark") => Mood::Dark,
+        Some("tense") => Mood::Tense,
+        _ => Mood::Neutral,
+    };
     let model_filter = knob("FOSSY_SNAPSHOT_MODEL");
     let width = (cell_height as f32 * framing().aspect) as u32;
     let mut models: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().collect();
@@ -82,6 +90,7 @@ fn vrm_snapshots() {
         for (sheet_row, &row) in rows_wanted.iter().enumerate() {
             let mut performer = Performer::new(model.clone());
             performer.set_springs(springs);
+            performer.set_mood(mood);
             // Play two rows at 120 BPM and 60 frames per second (a row is a second), taking the
             // pictures during the second one.
             let mut frames = Vec::new();

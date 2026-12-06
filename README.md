@@ -6,6 +6,10 @@ plays sprite sheets in the same format as FL Studio's Fruity Dance, so existing 
 dancers work unchanged, and 3D avatars in the VRM format. The dancer can also leave the plugin
 window and dance right on your desktop.
 
+<p align="center">
+  <img src="docs/dancing.gif" width="176" alt="The built-in stick figure dancing: Bounce, Sway, Raise the roof and Kick">
+</p>
+
 Audio and MIDI pass straight through, so you can drop it anywhere in a chain.
 
 This repository contains no third-party artwork. It ships one original stick-figure dancer that
@@ -20,6 +24,9 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
   plays the first row (the idle animation), keeps dancing at the last tempo, or freezes.
 - Notes select moves: the base note (C4 by default) plays the first move, the next semitone the
   second move, and so on. The Move parameter can also be automated.
+- Or let music theory choose: the dancer finds the key and the chords and gives every chord of
+  the key its own move, so the dance follows the chord progression. See
+  [Following the harmony](#following-the-harmony).
 - MIDI in → MIDI out pass-through. This covers notes, CCs, pitch bend, pressure, program changes
   and SysEx up to 512 bytes, and can be switched off.
 - Audio in → audio out pass-through (stereo or mono), which can also be switched off.
@@ -33,6 +40,7 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
   facial expressions. See [3D models](#3d-models-vrm).
 - A desktop dancer: the dancer in a borderless window with a transparent background, on top of
   your other windows. See [Desktop dancer](#desktop-dancer).
+- Tells you when a new version is out. See [Update check](#update-check).
 
 ## Installing
 
@@ -162,6 +170,10 @@ every move of every model in `assets/vrm/`, run
 
 ## Using it
 
+<p align="center">
+  <img src="docs/plugin-window.png" width="440" alt="The plugin window with its settings open and Follow harmony on, and the built-in dancer raising the roof">
+</p>
+
 1. Add Fossy Dancer to a track and open its window. To pick moves with notes, use a track that
    receives MIDI, or route MIDI to it.
 2. Pick a dancer and a move at the top. **Settings** holds everything else.
@@ -179,6 +191,8 @@ follows JACK transport. On PipeWire, start it through `pw-jack`. Otherwise it da
 given with `--tempo`. Add `--desktop` to show the dancer on the desktop right away.
 
 ### Desktop dancer
+
+![The plugin window and, beside it, the desktop dancer dancing right on the desktop wallpaper, with no window around it](docs/desktop-dancer.png)
 
 Turn on **Show on desktop** under **Settings**, or start the standalone app with `--desktop`.
 The dancer then also dances in a window of its own, with no frame and a transparent background,
@@ -204,6 +218,53 @@ On Linux the window needs a compositor for its transparency; most desktops run o
 Wayland it opens through XWayland, which lets it stay on top and remember where it was. Without
 XWayland it opens as a Wayland window. Wayland lets no window place itself or stay on top, so
 there the dancer catches every click on its window.
+
+### Following the harmony
+
+Turn on **Follow harmony** under **Settings**, and music theory picks the moves. Fossy Dancer
+listens to the MIDI notes it receives, or to its audio input when no notes come in. It works out
+the key of the music (over the last half minute or so) and the chord that is playing. Every chord
+of the key gets its own move, by its step in the key:
+
+| Chord | Role | 3D dancers | Built-in dancer |
+|---|---|---|---|
+| I | home | Bounce | Bounce |
+| ii | | Kick | Kick |
+| iii | | Sway | Sway |
+| IV | moving away | Wave | Sway |
+| V | tension | Raise the roof | Raise the roof |
+| vi | | Clap | Sway |
+| vii | | Spin | Raise the roof |
+
+So a song that comes back to the same chords comes back to the same moves. Chords from outside
+the key count as the nearest step: in C major, B♭ dances like vii. Sprite sheets give their
+moves to I, IV, V, vi, ii, iii and vii in that order, skipping the first row, which sheets use
+for waiting. Moves named Bounce, Sway, Kick and so on go to the steps in the table instead.
+
+3D dancers also show how a chord feels: they look sad on minor chords and surprised on
+diminished and augmented ones.
+
+The line under the dancer menu shows what Fossy Dancer hears, for example
+"C major · G7 (V7), from MIDI". Some tips:
+
+- MIDI is the most reliable source. Send it the notes of a chord track: a pad, a piano, a
+  chord clip.
+- From audio, it hears notes between C3 and B6 best. Drums and heavy distortion get in the
+  way, so put it after a harmonic instrument rather than on the master bus.
+- With **Sync changes** on, a new chord's move starts when the current row ends: within two
+  beats at normal speed.
+- While it is on, notes no longer select moves directly. A move you pick by hand stays until
+  the next chord change.
+
+### Update check
+
+When you open the plugin window, Fossy Dancer asks GitHub at most once a day whether a newer
+version is out. If one is, a line under the settings links to its download page. The request
+goes to GitHub's public API (`api.github.com`) for this project's latest release and sends
+nothing beyond what every web request carries, such as your IP address. Turn it off with
+**Check for updates** under **Settings**. The setting and the last answer are kept in
+`updates.json` next to the dancer folder, so they apply to every instance and to the standalone
+app.
 
 ## Dancers
 

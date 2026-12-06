@@ -1,5 +1,6 @@
 //! Lock-free state shared between the audio thread and the editor.
 
+use crate::harmony::Reading;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
@@ -36,6 +37,10 @@ pub struct SharedState {
     /// Move names of the selected dancer, used to label the Move parameter for the host. Never
     /// touched by the audio thread.
     pub move_names: RwLock<Vec<String>>,
+    /// The move for each scale degree, I to vii, when moves follow the harmony.
+    harmony_moves: [AtomicUsize; 7],
+    /// What the harmony analysis hears, as a packed [`crate::harmony::Reading`].
+    harmony: AtomicU64,
 }
 
 impl Default for SharedState {
@@ -50,6 +55,8 @@ impl Default for SharedState {
             midi_events: AtomicU32::new(0),
             last_note: AtomicI32::new(-1),
             move_names: RwLock::new(Vec::new()),
+            harmony_moves: std::array::from_fn(|_| AtomicUsize::new(0)),
+            harmony: AtomicU64::new(0),
         }
     }
 }
@@ -81,8 +88,26 @@ impl SharedState {
     }
 
     pub fn set_move_names(&self, names: Vec<String>) {
+        for (slot, index) in self.harmony_moves.iter().zip(crate::dancer::harmony_moves(&names)) {
+            slot.store(index, Ordering::Relaxed);
+        }
         if let Ok(mut current) = self.move_names.write() {
             *current = names;
         }
+    }
+
+    /// The move for scale degree `degree` (1 to 7) when moves follow the harmony.
+    pub fn harmony_move(&self, degree: u8) -> usize {
+        let index = usize::from(degree.clamp(1, 7)) - 1;
+        self.harmony_moves[index].load(Ordering::Relaxed)
+    }
+
+    /// Called from the audio thread. Real-time safe.
+    pub fn set_harmony(&self, reading: Reading) {
+        self.harmony.store(reading.pack(), Ordering::Relaxed);
+    }
+
+    pub fn harmony(&self) -> Reading {
+        Reading::unpack(self.harmony.load(Ordering::Relaxed))
     }
 }

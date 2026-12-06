@@ -3,9 +3,11 @@
 
 use crate::catalog::{self, display_path, DancerEntry};
 use crate::desktop::supervisor::DesktopDancer;
+use crate::harmony::{Reading, Source};
 use crate::params::{DancerParams, MAX_MOVES};
 use crate::shared::SharedState;
 use crate::stage::{background_color, text_color, DancerView, ViewSettings};
+use crate::updates;
 use nih_plug::prelude::*;
 use nih_plug_egui::egui::{self, vec2, Color32, Rect, RichText, Sense, Ui};
 use nih_plug_egui::{create_egui_editor, resizable_window::ResizableWindow, widgets::ParamSlider};
@@ -56,6 +58,7 @@ impl Stage {
     fn opened(&mut self) {
         self.view.new_context();
         self.view.rescan();
+        updates::start();
     }
 
     fn select(&mut self, entry: DancerEntry) {
@@ -129,6 +132,9 @@ impl Stage {
                 }
             });
         });
+        if params.follow_harmony.value() {
+            ui.label(RichText::new(harmony_status(self.shared.harmony())).small());
+        }
 
         egui::CollapsingHeader::new("Settings")
             .id_salt("settings")
@@ -167,12 +173,22 @@ impl Stage {
 
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    toggle(ui, &params.notes_select_moves, setter).on_hover_text(
-                        "A note-on picks a move: the base note plays the first move, the next \
-                         semitone the second, and so on",
+                    toggle(ui, &params.follow_harmony, setter).on_hover_text(
+                        "Use music theory: find the key and the chords in the incoming MIDI notes \
+                         (or in the audio, when no notes come in), and give every step of the key \
+                         its own move. The dance then follows the chord progression, and 3D \
+                         dancers look sad on minor chords.",
                     );
-                    ui.label("starting at");
-                    ui.add(ParamSlider::for_param(&params.base_note, setter).with_width(60.0));
+                });
+                ui.add_enabled_ui(!params.follow_harmony.value(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        toggle(ui, &params.notes_select_moves, setter).on_hover_text(
+                            "A note-on picks a move: the base note plays the first move, the next \
+                             semitone the second, and so on. Off while the moves follow the harmony.",
+                        );
+                        ui.label("starting at");
+                        ui.add(ParamSlider::for_param(&params.base_note, setter).with_width(60.0));
+                    });
                 });
                 ui.horizontal_wrapped(|ui| {
                     toggle(ui, &params.midi_thru, setter)
@@ -202,7 +218,27 @@ impl Stage {
                     ui.label(format!("{count} dancer{} found", if count == 1 { "" } else { "s" }));
                 });
                 ui.label(RichText::new(display_path(&catalog::user_dancer_dir())).small().weak());
+
+                ui.separator();
+                let mut check = updates::enabled();
+                if ui
+                    .checkbox(&mut check, "Check for updates")
+                    .on_hover_text(
+                        "Once a day, when this window opens, ask GitHub whether a newer version is \
+                         out. Nothing else is sent.",
+                    )
+                    .changed()
+                {
+                    updates::set_enabled(check);
+                }
             });
+
+        if let Some(release) = updates::newer_release() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Fossy Dancer {} is out.", release.version));
+                ui.hyperlink_to("Download it", &release.url);
+            });
+        }
 
         if let Some(credits) = self.view.credits() {
             ui.label(RichText::new(credits).small().weak());
@@ -407,6 +443,19 @@ fn enum_menu<E: Enum + PartialEq + 'static>(
 
 fn note_name(note: i32) -> String {
     format!("{}{}", util::NOTES[note.rem_euclid(12) as usize], note.div_euclid(12) - 1)
+}
+
+/// What the harmony analysis hears, in a line: like "C major · G7 (V7), from MIDI".
+fn harmony_status(reading: Reading) -> String {
+    let source = match reading.source {
+        Some(Source::Midi) => ", from MIDI",
+        Some(Source::Audio) => ", from the audio",
+        None => "",
+    };
+    match reading.describe() {
+        Some(heard) => format!("♪ {heard}{source}"),
+        None => String::from("♪ Listening for chords…"),
+    }
 }
 
 #[cfg(test)]
