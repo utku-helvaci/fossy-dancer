@@ -22,8 +22,10 @@ depends=('alsa-lib' 'glibc' 'libegl' 'libgcc' 'libgl' 'libx11' 'libxcb' 'libxcur
 makedepends=('cargo')
 optdepends=('jack: JACK audio, MIDI and transport for the standalone app'
             'wayland: desktop dancer on Wayland sessions without XWayland')
-# Cargo's release profile already strips symbols, so a debug package would be empty.
-options=('!debug')
+# Cargo's release profile already strips symbols, so a debug package would be empty. makepkg's
+# LTO flags would turn the C code of the TLS library (ring) into GCC bitcode that Rust's linker
+# cannot use.
+options=('!debug' '!lto')
 
 _root="$(realpath -- "$startdir/../..")"
 
