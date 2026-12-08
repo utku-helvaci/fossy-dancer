@@ -1,5 +1,5 @@
 use crate::desktop::DesktopSettings;
-use crate::shared::SharedState;
+use crate::shared::{SharedState, DEFAULT_MOVE};
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use serde::{Deserialize, Serialize};
@@ -141,7 +141,7 @@ impl DancerParams {
 
             dance_move: IntParam::new(
                 "Move",
-                1,
+                DEFAULT_MOVE as i32 + 1,
                 IntRange::Linear {
                     min: 1,
                     max: MAX_MOVES as i32,

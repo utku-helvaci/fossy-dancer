@@ -8,6 +8,10 @@ use std::time::{Duration, Instant};
 /// Tempo used until (or unless) the host reports one.
 pub const DEFAULT_TEMPO: f64 = 120.0;
 
+/// The move shown until the Move parameter, a note or the harmony picks another: the second,
+/// because the first is the waiting animation of the built-in and 3D dancers.
+pub const DEFAULT_MOVE: usize = 1;
+
 /// The host transport as the audio thread last saw it.
 #[derive(Debug, Clone, Copy)]
 pub struct TransportSnapshot {
@@ -17,6 +21,10 @@ pub struct TransportSnapshot {
     pub playing: bool,
     /// Time since that block was processed, or `None` if nothing has been processed yet.
     pub age: Option<Duration>,
+    /// Whether a note is held down.
+    pub notes_held: bool,
+    /// Time since a note last started or ended, or `None` if none has yet.
+    pub note_age: Option<Duration>,
 }
 
 pub struct SharedState {
@@ -26,6 +34,10 @@ pub struct SharedState {
     playing: AtomicBool,
     /// Nanoseconds between `epoch` and the last publish, plus one. Zero means never published.
     stamp: AtomicU64,
+    /// The notes held down, one bit per note number.
+    held_notes: [AtomicU64; 2],
+    /// Like `stamp`, for the last note that started or ended.
+    note_stamp: AtomicU64,
 
     /// The dance move to show (zero-based, wrapped by the number of moves the dancer has). Set by
     /// the Move parameter, by the editor, and by incoming MIDI notes, whichever came last.
@@ -51,7 +63,9 @@ impl Default for SharedState {
             tempo: AtomicU64::new(DEFAULT_TEMPO.to_bits()),
             playing: AtomicBool::new(false),
             stamp: AtomicU64::new(0),
-            active_move: AtomicUsize::new(0),
+            held_notes: [AtomicU64::new(0), AtomicU64::new(0)],
+            note_stamp: AtomicU64::new(0),
+            active_move: AtomicUsize::new(DEFAULT_MOVE),
             midi_events: AtomicU32::new(0),
             last_note: AtomicI32::new(-1),
             move_names: RwLock::new(Vec::new()),
@@ -67,24 +81,50 @@ impl SharedState {
         self.beat.store(beat.to_bits(), Ordering::Relaxed);
         self.tempo.store(tempo.to_bits(), Ordering::Relaxed);
         self.playing.store(playing, Ordering::Relaxed);
-        let nanos = u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX - 1);
-        self.stamp.store(nanos + 1, Ordering::Release);
+        self.stamp.store(self.now(), Ordering::Release);
+    }
+
+    /// Called from the audio thread when a note starts (`down`) or ends. Real-time safe.
+    pub fn note(&self, note: u8, down: bool) {
+        let bits = &self.held_notes[usize::from(note / 64) % 2];
+        let bit = 1u64 << (note % 64);
+        if down {
+            bits.fetch_or(bit, Ordering::Relaxed);
+        } else {
+            bits.fetch_and(!bit, Ordering::Relaxed);
+        }
+        self.note_stamp.store(self.now(), Ordering::Relaxed);
+    }
+
+    /// Called from the audio thread when all notes stop at once. Real-time safe.
+    pub fn all_notes_off(&self) {
+        for bits in &self.held_notes {
+            bits.store(0, Ordering::Relaxed);
+        }
     }
 
     pub fn snapshot(&self) -> TransportSnapshot {
-        let stamp = self.stamp.load(Ordering::Acquire);
-        let age = (stamp != 0).then(|| {
-            self.epoch
-                .elapsed()
-                .saturating_sub(Duration::from_nanos(stamp - 1))
-        });
+        let since = |stamp: u64| {
+            (stamp != 0).then(|| {
+                self.epoch
+                    .elapsed()
+                    .saturating_sub(Duration::from_nanos(stamp - 1))
+            })
+        };
 
         TransportSnapshot {
             beat: f64::from_bits(self.beat.load(Ordering::Relaxed)),
             tempo: f64::from_bits(self.tempo.load(Ordering::Relaxed)),
             playing: self.playing.load(Ordering::Relaxed),
-            age,
+            age: since(self.stamp.load(Ordering::Acquire)),
+            notes_held: self.held_notes.iter().any(|bits| bits.load(Ordering::Relaxed) != 0),
+            note_age: since(self.note_stamp.load(Ordering::Relaxed)),
         }
+    }
+
+    /// Nanoseconds since `epoch`, plus one, so that zero can mean "never".
+    fn now(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX - 1) + 1
     }
 
     pub fn set_move_names(&self, names: Vec<String>) {

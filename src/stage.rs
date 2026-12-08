@@ -26,6 +26,12 @@ const BEATS_PER_ROW: f64 = 2.0;
 const REFLECTION_DEPTH: f32 = 0.35;
 /// Blocks older than this mean the host stopped calling the plugin (stopped, bypassed, asleep).
 const STALE_TRANSPORT: Duration = Duration::from_millis(500);
+/// While the transport is stopped, notes played live make the dancer dance until this many beats
+/// after the last one ends.
+const LIVE_NOTE_BEATS: f64 = 2.0;
+/// Held notes stop counting after this long without any note starting or ending, in case a
+/// note's end got lost (while the plugin was bypassed, say).
+const HELD_NOTE_LIMIT: Duration = Duration::from_secs(30);
 /// Space kept free around the dancer, in points.
 const MARGIN: f32 = 12.0;
 
@@ -53,7 +59,7 @@ impl Default for ViewSettings {
     fn default() -> Self {
         Self {
             dancer: String::from(crate::params::BUILTIN_DANCER),
-            active_move: 0,
+            active_move: crate::shared::DEFAULT_MOVE,
             speed: 1.0,
             sync_changes: true,
             mirror: false,
@@ -415,7 +421,7 @@ impl DancerView {
         text_color: Color32,
         now: Instant,
     ) -> Option<Rect> {
-        let (beat, playing) = self.clock.tick(transport, settings.when_stopped, now);
+        let (beat, dancing) = self.clock.tick(transport, settings.when_stopped, now);
         let dt = self
             .last_frame
             .map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f32());
@@ -435,7 +441,7 @@ impl DancerView {
         let dance_row = shown.move_row(settings.active_move);
         let wanted = if held {
             shown.held_row().unwrap_or(dance_row)
-        } else if !playing && settings.when_stopped == StoppedMode::Idle {
+        } else if !dancing && settings.when_stopped == StoppedMode::Idle {
             0
         } else {
             dance_row
@@ -606,7 +612,7 @@ fn draw_sheet(
 
 /// The beat the dancer is on. While the host plays it follows the host's song position, smoothed
 /// so the frames advance evenly between audio blocks. While stopped it free-runs at the last tempo,
-/// unless the dancer is frozen.
+/// unless the dancer is frozen and no notes are played.
 #[derive(Default)]
 struct DanceClock {
     beat: f64,
@@ -614,6 +620,8 @@ struct DanceClock {
 }
 
 impl DanceClock {
+    /// Returns the beat, and whether the dancer dances: while the host plays, or while notes are
+    /// played live with the transport stopped.
     fn tick(&mut self, transport: TransportSnapshot, when_stopped: StoppedMode, now: Instant) -> (f64, bool) {
         let elapsed = self
             .last_tick
@@ -624,6 +632,7 @@ impl DanceClock {
 
         let age = transport.age.filter(|age| *age < STALE_TRANSPORT);
         let playing = transport.playing && age.is_some();
+        let live = age.is_some() && notes_playing(&transport, beats_per_second);
         if let (true, Some(age)) = (playing, age) {
             let target = transport.beat + age.as_secs_f64() * beats_per_second;
             let predicted = self.beat + elapsed * beats_per_second;
@@ -634,12 +643,21 @@ impl DanceClock {
             } else {
                 predicted + error * (elapsed * 10.0).min(1.0)
             };
-        } else if when_stopped != StoppedMode::Freeze {
+        } else if live || when_stopped != StoppedMode::Freeze {
             self.beat += elapsed * beats_per_second;
         }
 
-        (self.beat, playing)
+        (self.beat, playing || live)
     }
+}
+
+/// Whether notes are being played: one is held, or the last one ended less than
+/// [`LIVE_NOTE_BEATS`] ago.
+fn notes_playing(transport: &TransportSnapshot, beats_per_second: f64) -> bool {
+    let hold = Duration::from_secs_f64(LIVE_NOTE_BEATS / beats_per_second.max(0.1));
+    transport.note_age.is_some_and(|age| {
+        age < hold || (transport.notes_held && age < HELD_NOTE_LIMIT)
+    })
 }
 
 /// Keeps track of the row on screen, so that with "Sync changes" a new move only starts once the
@@ -704,6 +722,17 @@ mod tests {
             tempo: 120.0,
             playing,
             age: age_ms.map(Duration::from_millis),
+            notes_held: false,
+            note_age: None,
+        }
+    }
+
+    /// The transport stopped, with notes last played `note_age_ms` ago.
+    fn notes(held: bool, note_age_ms: u64) -> TransportSnapshot {
+        TransportSnapshot {
+            notes_held: held,
+            note_age: Some(Duration::from_millis(note_age_ms)),
+            ..transport(0.0, false, Some(0))
         }
     }
 
@@ -736,6 +765,32 @@ mod tests {
         frozen.tick(transport(0.0, false, None), StoppedMode::Freeze, start);
         let (beat, _) = frozen.tick(transport(0.0, false, None), StoppedMode::Freeze, later);
         assert_eq!(beat, 0.0);
+    }
+
+    #[test]
+    fn notes_played_while_stopped_make_the_dancer_dance() {
+        let start = Instant::now();
+        let later = start + Duration::from_millis(250);
+        for mode in [StoppedMode::Idle, StoppedMode::Freeze] {
+            let mut clock = DanceClock::default();
+            clock.tick(notes(true, 0), mode, start);
+            let (beat, dancing) = clock.tick(notes(true, 5_000), mode, later);
+            assert!(dancing, "{mode:?}");
+            assert!((beat - 0.5).abs() < 1e-9, "{mode:?}");
+        }
+
+        // At 120 BPM the dance goes on for two beats, one second, after the last note ends.
+        let mut clock = DanceClock::default();
+        assert!(clock.tick(notes(false, 900), StoppedMode::Idle, start).1);
+        assert!(!clock.tick(notes(false, 1_100), StoppedMode::Idle, later).1);
+        // A note held for longer than anyone plays one was probably never let go of.
+        assert!(!clock.tick(notes(true, 31_000), StoppedMode::Idle, later).1);
+        // Nothing reaches a plugin the host no longer calls.
+        let asleep = TransportSnapshot {
+            age: Some(Duration::from_secs(2)),
+            ..notes(true, 0)
+        };
+        assert!(!clock.tick(asleep, StoppedMode::Idle, later).1);
     }
 
     #[test]

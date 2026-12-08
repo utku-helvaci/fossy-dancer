@@ -9,7 +9,7 @@
 # Dancer artwork and models are not packaged; see the README.
 
 pkgname=fossy-dancer
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc='Tempo-synced dancing character plugin (CLAP, VST3, standalone) for Fruity Dance-style sprite sheets and VRM models'
 arch=('x86_64')

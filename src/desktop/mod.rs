@@ -53,21 +53,28 @@ impl Default for DesktopSettings {
 
 /// The host transport, as sent to the helper.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WireTransport {
     pub beat: f64,
     pub tempo: f64,
     pub playing: bool,
     /// Milliseconds since the plugin processed audio, or `None` if it never has.
     pub age_ms: Option<f64>,
+    pub notes_held: bool,
+    /// Milliseconds since a note started or ended, or `None` if none has.
+    pub note_age_ms: Option<f64>,
 }
 
 impl From<TransportSnapshot> for WireTransport {
     fn from(snapshot: TransportSnapshot) -> Self {
+        let millis = |age: Duration| age.as_secs_f64() * 1000.0;
         Self {
             beat: snapshot.beat,
             tempo: snapshot.tempo,
             playing: snapshot.playing,
-            age_ms: snapshot.age.map(|age| age.as_secs_f64() * 1000.0),
+            age_ms: snapshot.age.map(millis),
+            notes_held: snapshot.notes_held,
+            note_age_ms: snapshot.note_age.map(millis),
         }
     }
 }
@@ -75,14 +82,18 @@ impl From<TransportSnapshot> for WireTransport {
 impl WireTransport {
     /// The snapshot as it is `since` after it was received.
     pub fn snapshot(&self, since: Duration) -> TransportSnapshot {
+        let age = |millis: Option<f64>| {
+            millis
+                .and_then(|millis| Duration::try_from_secs_f64(millis / 1000.0).ok())
+                .map(|age| age.saturating_add(since))
+        };
         TransportSnapshot {
             beat: self.beat,
             tempo: if self.tempo.is_finite() && self.tempo > 0.0 { self.tempo } else { 120.0 },
             playing: self.playing,
-            age: self
-                .age_ms
-                .filter(|age| age.is_finite() && *age >= 0.0)
-                .map(|age| Duration::from_secs_f64(age / 1000.0) + since),
+            age: age(self.age_ms),
+            notes_held: self.notes_held,
+            note_age: age(self.note_age_ms),
         }
     }
 }
@@ -130,6 +141,8 @@ mod tests {
                 tempo: 128.0,
                 playing: true,
                 age_ms: Some(4.0),
+                notes_held: true,
+                note_age_ms: Some(250.0),
             },
             always_on_top: true,
             click_through: false,
@@ -156,9 +169,18 @@ mod tests {
             tempo: 0.0,
             playing: true,
             age_ms: Some(10.0),
+            notes_held: false,
+            note_age_ms: Some(-1.0),
         };
         let snapshot = wire.snapshot(Duration::from_millis(5));
         assert_eq!(snapshot.age, Some(Duration::from_millis(15)));
         assert_eq!(snapshot.tempo, 120.0);
+        assert_eq!(snapshot.note_age, None);
+
+        // A helper from before notes were sent along still understands the rest.
+        let old: WireTransport = serde_json::from_str(r#"{"beat": 2.0, "tempo": 90.0, "playing": false, "age_ms": 1.0}"#).unwrap();
+        assert_eq!(old.beat, 2.0);
+        assert!(!old.notes_held);
+        assert_eq!(old.note_age_ms, None);
     }
 }

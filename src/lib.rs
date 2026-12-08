@@ -114,6 +114,7 @@ impl Plugin for FossyDancer {
 
     fn reset(&mut self) {
         self.harmony.all_notes_off();
+        self.shared.all_notes_off();
     }
 
     fn process(
@@ -227,14 +228,16 @@ struct MidiRouting {
 }
 
 impl MidiRouting {
-    /// Lets note-ons pick the dance move, tells the harmony analysis which notes sound, and
-    /// returns the event if it should go to the MIDI output. Real-time safe.
+    /// Lets note-ons pick the dance move, tells the harmony analysis which notes sound and the
+    /// dancer which are held, and returns the event if it should go to the MIDI output.
+    /// Real-time safe.
     fn route<S>(&self, event: NoteEvent<S>, shared: &SharedState, harmony: &mut Analyzer) -> Option<NoteEvent<S>> {
         shared.midi_events.fetch_add(1, Ordering::Relaxed);
 
         match event {
             NoteEvent::NoteOn { note, velocity, .. } if velocity > 0.0 => {
                 shared.last_note.store(i32::from(note), Ordering::Relaxed);
+                shared.note(note, true);
                 harmony.note_on(note, velocity);
 
                 let index = i32::from(note) - self.base_note;
@@ -243,10 +246,14 @@ impl MidiRouting {
                 }
             }
             NoteEvent::NoteOn { note, .. } | NoteEvent::NoteOff { note, .. } | NoteEvent::Choke { note, .. } => {
+                shared.note(note, false);
                 harmony.note_off(note);
             }
             // All sound off and all notes off.
-            NoteEvent::MidiCC { cc: 120 | 123, .. } => harmony.all_notes_off(),
+            NoteEvent::MidiCC { cc: 120 | 123, .. } => {
+                shared.all_notes_off();
+                harmony.all_notes_off();
+            }
             _ => {}
         }
 
@@ -346,7 +353,45 @@ mod tests {
             ..ROUTING
         };
         routing.route(note_on(65, 1.0), &shared, &mut Analyzer::default());
-        assert_eq!(shared.active_move.load(Ordering::Relaxed), 0);
+        assert_eq!(shared.active_move.load(Ordering::Relaxed), shared::DEFAULT_MOVE);
+    }
+
+    #[test]
+    fn the_dancer_knows_which_notes_are_held() {
+        let shared = SharedState::default();
+        let mut harmony = Analyzer::default();
+        assert!(!shared.snapshot().notes_held);
+        assert_eq!(shared.snapshot().note_age, None);
+
+        ROUTING.route(note_on(60, 0.8), &shared, &mut harmony);
+        ROUTING.route(note_on(127, 0.8), &shared, &mut harmony);
+        let snapshot = shared.snapshot();
+        assert!(snapshot.notes_held);
+        assert!(snapshot.note_age.is_some());
+
+        let note_off = |note| NoteEvent::<RawSysEx>::NoteOff {
+            timing: 0,
+            voice_id: None,
+            channel: 3,
+            note,
+            velocity: 0.0,
+        };
+        ROUTING.route(note_off(60), &shared, &mut harmony);
+        assert!(shared.snapshot().notes_held);
+        // A note-on without velocity ends a note too.
+        ROUTING.route(note_on(127, 0.0), &shared, &mut harmony);
+        assert!(!shared.snapshot().notes_held);
+
+        // All notes off.
+        ROUTING.route(note_on(64, 0.8), &shared, &mut harmony);
+        let all_notes_off = NoteEvent::<RawSysEx>::MidiCC {
+            timing: 0,
+            channel: 3,
+            cc: 123,
+            value: 0.0,
+        };
+        ROUTING.route(all_notes_off, &shared, &mut harmony);
+        assert!(!shared.snapshot().notes_held);
     }
 
     #[test]

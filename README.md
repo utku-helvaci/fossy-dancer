@@ -21,7 +21,8 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
 ## Features
 
 - Dances in sync with the host's tempo and song position. While the transport is stopped it
-  plays the first row (the idle animation), keeps dancing at the last tempo, or freezes.
+  plays the first row (the idle animation), keeps dancing at the last tempo, or freezes. Notes
+  played live, from a MIDI keyboard for example, make it dance then too.
 - Notes select moves: the base note (C4 by default) plays the first move, the next semitone the
   second move, and so on. The Move parameter can also be automated.
 - Or let music theory choose: the dancer finds the key and the chords and gives every chord of
@@ -181,14 +182,17 @@ every move of every model in `assets/vrm/`, run
    second, and so on. The move menu lists the note for each move. Some DAWs, such as FL Studio
    and Ableton Live, call MIDI note 60 "C3".
 
-At normal speed, one row of 8 frames lasts 2 beats. Speed scales that from 1/4x to 4x.
+The dancer dances while the song plays. While the transport is stopped it does what **When
+stopped** says, except while you play notes to it: then it dances until two beats after the last
+note ends. At normal speed, one row of 8 frames lasts 2 beats. Speed scales that from 1/4x to 4x.
 
 ### Standalone
 
 `fossy-dancer` (or `target/bundled/Fossy Dancer`) runs without a DAW. Run `fossy-dancer
 --help` to see the audio and MIDI options. With `--backend jack` it takes MIDI from JACK and
-follows JACK transport. On PipeWire, start it through `pw-jack`. Otherwise it dances at the tempo
-given with `--tempo`. Add `--desktop` to show the dancer on the desktop right away.
+follows JACK transport, and while that is stopped it dances to the notes it receives. On
+PipeWire, start it through `pw-jack`. Otherwise it dances at the tempo given with `--tempo`.
+Add `--desktop` to show the dancer on the desktop right away.
 
 ### Desktop dancer
 
@@ -338,6 +342,12 @@ in release archives.
 
 ## Troubleshooting
 
+- **The dancer does not dance.** It dances while the song plays, or while you play notes to it.
+  With the transport stopped and no notes coming in, it waits, unless **When stopped** is set to
+  **Keep dancing**. Also check the move menu: **Waiting** is the idle animation of the built-in
+  and 3D dancers, and projects saved with version 0.3.0 or older start on it.
+- **Ardour does not list Fossy Dancer after an update.** Ardour leaves out plugins that changed
+  since it last scanned them. Open **Window > Plugin Manager** and press **Discover New/Updated**.
 - **The dancer is slightly ahead of the music in REAPER.** REAPER processes FX ahead of playback
   (anticipative FX processing), so the plugin sees song positions before you hear them. Turn
   anticipative processing off for the dancer's track, or record-arm the track with monitoring
