@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Downloads third-party dancer sprite sheets into assets/dancers/, and sample VRM models into
-# assets/vrm/ (where the tests look for them).
+# Downloads third-party dancer sprite sheets into assets/dancers/, sample VRM models into
+# assets/vrm/, and sample MikuMikuDance models and motions into assets/mmd/ (where the tests look
+# for them).
 #
 # The artwork belongs to its authors and is fetched for personal use only.
 # assets/ is git-ignored, so none of it ever ends up in this repository.
 #
 # Usage: scripts/fetch-assets.sh [destination]   (default: assets/dancers; models always go to
-#                                                 assets/vrm)
+#                                                 assets/vrm and assets/mmd)
 #
 # To also copy the stock Fruity Dance sheets from your own FL Studio install:
 #   FL_STUDIO_DIR="/path/to/FL Studio" scripts/fetch-assets.sh
@@ -15,8 +16,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dest="${1:-$repo_root/assets/dancers}"
 models="$repo_root/assets/vrm"
+mmd="$repo_root/assets/mmd"
 cache="$repo_root/assets/.cache"
-mkdir -p "$dest" "$models" "$cache"
+mkdir -p "$dest" "$models" "$mmd" "$cache"
 
 download() { # url file
   curl --fail --location --silent --show-error --retry 3 \
@@ -63,6 +65,53 @@ fetch_model AliciaSolid_vrm-0.51 \
   "https://raw.githubusercontent.com/vrm-c/UniVRM/b989972883d3f638ff112449eccfd90f55638843/Tests/Models/Alicia_vrm-0.51/AliciaSolid_vrm-0.51.vrm" \
   237bb02efadf8c13a114af91dd8e860173081457dee87017e51011c448d05dc2
 
+# Sample MikuMikuDance models and motions, pinned to commits and checked against their
+# checksums. Each lands at its path under assets/mmd.
+fetch_file() { # path-under-assets/mmd url sha256
+  local target="$mmd/$1"
+  mkdir -p "$(dirname -- "$target")"
+  download "$2" "$cache/mmd-file"
+  if ! echo "$3  $cache/mmd-file" | sha256sum --check --quiet; then
+    echo "  $1 does not match the expected checksum; skipped." >&2
+    rm -f -- "$cache/mmd-file"
+    return
+  fi
+  mv -- "$cache/mmd-file" "$target"
+}
+
+echo "Gene (MMD model, github.com/mmdagent-ex/gene)"
+gene=https://raw.githubusercontent.com/mmdagent-ex/gene/c7eace43dffaccff6ad0597433ef85fa57c91e03
+fetch_file Gene/Gene_light.pmx "$gene/Gene_light.pmx" 7ce1902e0c834a79db7070c50dcb6444d73d734f6725cad35ea25aa2dbeca4b3
+while read -r texture sum; do
+  fetch_file "Gene/light/$texture" "$gene/light/$texture" "$sum"
+done <<'TEXTURES'
+arm.png f0e877599fc6a95c0acfbce15298a55698651306643b66540fdb5fe03b6f10f0
+bottoms.png 02d6ac23a8be586b008aba314b9f8c1d32d013f467ce1038301b78f78a5a19bc
+extra.png e225077191671f9a92539f4548d90d56ebf609e7f1673879eb8f877042d61a5e
+eye.png 905d0c73fb5863559947af8166324f1371b57b2bedb07fa50f7640aada9321d8
+eye2.png e6e50b6fc355e5d8f4b4db4fb7d067957adb8923c9710095150121e7720528a0
+eye_msk.png 294a82febd2347e71a653252a36a54f2022f00225d14f9c05314d08ca377610f
+eye_red.png 640f482c8ba1db646e818538782dd9168c311ebef00b2f3dcdc078d22c4e0230
+face.png d30fa6fef9d261bbc09564b374f0fb8f2220e02bace4cae09b74950afc623406
+hair2.png 525530c116b784b43c96c2941841739bd90024f2581ad529ca59203b63993ca3
+iraira.png b286c96debf7b1e482cd5ebab9a740560be490c284f38759c0edc291d9009390
+pale.png fe28decbd5cac41f99e9789796f166a6c0e60060c07082e20721cf43718429a7
+top.png 60fc47dbd91667b7e9b82bfab8ff2bdc583a2fe5ba7fa4a33351afa77324ef7f
+TEXTURES
+fetch_file motions/gene_01_happy.vmd "$gene/motion/01_happy.vmd" 8da8b93dfc2dba19535246126558f82238c915ff8a90b2d05dfba17a333f903e
+fetch_file motions/gene_02_laugh.vmd "$gene/motion/02_laugh.vmd" 714c04a833285aacc7b75039d872fc852c6df75025296bae0a707e5bbb3e159e
+
+echo "Miku Ver.2 (MMD model) and the WAVEFILE dance (three.js r160 examples)"
+threejs=https://raw.githubusercontent.com/mrdoob/three.js/d04539a76736ff500cae883d6a38b3dd8643c548/examples/models/mmd
+fetch_file miku_v2/miku_v2.pmd "$threejs/miku/miku_v2.pmd" 45a5a2fb897266a1b371b30cf53ed9435d375ddea9fce7f095bba2739b9bdae5
+fetch_file miku_v2/eyeM2.bmp "$threejs/miku/eyeM2.bmp" a318f2d5bd22e3ac3a5b8cab4021fd68e25042e7730e8c04720cee68e3548565
+fetch_file motions/wavefile_v2.vmd "$threejs/vmds/wavefile_v2.vmd" 9cf9264ccbefcc2c4c10175bbc66270b1de2a392a08d11bd0b3d233b6b737cbf
+
+echo "A VRM animation (github.com/pixiv/three-vrm)"
+fetch_file motions/three-vrm-test.vrma \
+  "https://raw.githubusercontent.com/pixiv/three-vrm/63dd83ce7834b4b8ffaedda71c7d8e5fffa421dd/packages/three-vrm-animation/examples/models/test.vrma" \
+  38d0fd12d61e896f1a970b5e358ebb41a96c8d5ee8e284496ea18f0ba1f04e7b
+
 if [[ -n "${FL_STUDIO_DIR:-}" ]]; then
   artwork="$FL_STUDIO_DIR/Plugins/Fruity/Generators/Fruity Dance/Artwork"
   echo "Stock Fruity Dance sheets from $artwork"
@@ -77,6 +126,6 @@ if [[ -n "${FL_STUDIO_DIR:-}" ]]; then
 fi
 
 echo
-echo "Saved to $dest and $models"
+echo "Saved to $dest, $models and $mmd"
 echo "Run scripts/install.sh to install the plugin and copy these dancers to"
 echo "${XDG_DATA_HOME:-$HOME/.local/share}/fossy-dancer/dancers"

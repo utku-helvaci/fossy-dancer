@@ -9,7 +9,10 @@ pub mod dance;
 mod gltf;
 pub mod humanoid;
 pub mod material;
+mod mmd;
+mod mmd_format;
 pub mod model;
+pub mod motion;
 pub mod performer;
 pub mod render;
 pub mod rig;
@@ -17,5 +20,7 @@ pub mod rig;
 #[cfg(all(test, not(target_os = "macos")))]
 mod snapshot;
 mod spring;
+mod vmd;
+mod vrma;
 
 pub use model::Model;

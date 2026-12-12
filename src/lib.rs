@@ -6,6 +6,7 @@ use nih_plug::prelude::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+mod beat;
 mod builtin;
 mod catalog;
 mod dancer;
@@ -20,11 +21,12 @@ mod sysex;
 mod updates;
 mod vrm;
 
+use beat::BeatTracker;
 use desktop::supervisor::DesktopDancer;
 use harmony::Analyzer;
 pub use params::DancerParams;
 use params::MAX_MOVES;
-use shared::{SharedState, DEFAULT_TEMPO};
+use shared::{BeatSource, SharedState, DEFAULT_TEMPO};
 use sysex::RawSysEx;
 
 /// Plugin instances alive in this process.
@@ -40,6 +42,9 @@ pub struct FossyDancer {
     harmony: Analyzer,
     /// The move the harmony last asked for.
     harmony_move: Option<usize>,
+    beats: BeatTracker,
+    /// Whether the beat tracker listened to the last block.
+    listening: bool,
 }
 
 impl Default for FossyDancer {
@@ -55,6 +60,8 @@ impl Default for FossyDancer {
             free_beat: 0.0,
             harmony: Analyzer::default(),
             harmony_move: None,
+            beats: BeatTracker::default(),
+            listening: false,
         }
     }
 }
@@ -103,6 +110,7 @@ impl Plugin for FossyDancer {
     ) -> bool {
         self.sample_rate = f64::from(buffer_config.sample_rate);
         self.harmony.prepare(buffer_config.sample_rate);
+        self.beats.prepare(buffer_config.sample_rate);
         // Lets the host show move names for the Move parameter even if the editor never opens.
         // This only reads the small text file next to the sprite sheet.
         self.shared
@@ -115,6 +123,7 @@ impl Plugin for FossyDancer {
     fn reset(&mut self) {
         self.harmony.all_notes_off();
         self.shared.all_notes_off();
+        self.beats.forget();
     }
 
     fn process(
@@ -134,7 +143,31 @@ impl Plugin for FossyDancer {
             .unwrap_or(self.free_beat);
         let playing = transport.playing;
         self.free_beat = beat + buffer.samples() as f64 / self.sample_rate * tempo / 60.0;
-        self.shared.publish(beat, tempo, playing);
+
+        // Without a playing transport, the beat heard in the audio leads. In the standalone app
+        // it always does: its transport is a clock that runs at a fixed tempo, or JACK's, which
+        // hardly anyone starts.
+        let listening = self.params.hear_beat.value() && (!playing || desktop::supervisor::standalone());
+        let heard = if listening {
+            self.beats.process(buffer.as_slice_immutable())
+        } else {
+            if self.listening {
+                self.beats.forget();
+            }
+            None
+        };
+        self.listening = listening;
+        match heard {
+            Some(heard) => {
+                self.shared.publish(heard.position, heard.tempo, true);
+                self.shared.set_beat_source(BeatSource::Heard);
+            }
+            None => {
+                self.shared.publish(beat, tempo, playing);
+                self.shared
+                    .set_beat_source(if playing { BeatSource::Host } else { BeatSource::None });
+            }
+        }
 
         let follow_harmony = self.params.follow_harmony.value();
         let routing = MidiRouting {

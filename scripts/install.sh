@@ -3,8 +3,9 @@
 #   ~/.clap/Fossy Dancer.clap
 #   ~/.vst3/Fossy Dancer.vst3
 #   ~/.local/bin/fossy-dancer                  standalone app
-#   ~/.local/share/fossy-dancer/dancers/       sprite sheets from assets/dancers and
-#                                              VRM models from assets/vrm
+#   ~/.local/share/fossy-dancer/dancers/       sprite sheets from assets/dancers, VRM models
+#                                              from assets/vrm, and MMD models and motions
+#                                              (their folders) from assets/mmd
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,7 +27,7 @@ cp -r -- "$bundled/Fossy Dancer.vst3" "$vst3_dir/"
 install -m 755 -- "$bundled/Fossy Dancer" "$bin_dir/fossy-dancer"
 
 shopt -s nullglob
-sheets=("$repo_root"/assets/dancers/* "$repo_root"/assets/vrm/*.vrm)
+sheets=("$repo_root"/assets/dancers/* "$repo_root"/assets/vrm/*.vrm "$repo_root"/assets/mmd/*)
 shopt -u nullglob
 if (( ${#sheets[@]} )); then
   cp -r -- "${sheets[@]}" "$dancer_dir/"

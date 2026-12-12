@@ -3,11 +3,13 @@
 #   linux    fossy-dancer-<version>-linux-x86_64.tar.gz
 #   windows  fossy-dancer-<version>-windows-x86_64.zip
 #   macos    fossy-dancer-<version>-macos-universal.zip   (after `cargo xtask bundle-universal`)
+#   windows-installer  fossy-dancer-<version>-windows-x86_64-setup.exe, from the Windows archive
+#                      in dist/, with NSIS's makensis (which runs on Linux too)
 #
-# Usage: scripts/package.sh linux|windows|macos
+# Usage: scripts/package.sh linux|windows|macos|windows-installer
 set -euo pipefail
 
-platform="${1:?usage: scripts/package.sh linux|windows|macos}"
+platform="${1:?usage: scripts/package.sh linux|windows|macos|windows-installer}"
 name="Fossy Dancer"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,6 +18,18 @@ cd "$repo_root"
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
 target_dir="${CARGO_TARGET_DIR:-$repo_root/target}"
 bundled="$target_dir/bundled"
+
+if [[ "$platform" == windows-installer ]]; then
+  package="fossy-dancer-$version-windows-x86_64"
+  unpacked="$target_dir/package/installer"
+  rm -rf -- "$unpacked"
+  mkdir -p -- "$unpacked"
+  unzip -q "dist/$package.zip" -d "$unpacked"
+  makensis -V2 -DVERSION="$version" -DSOURCE="$unpacked/$package" \
+    -DOUTFILE="$repo_root/dist/$package-setup.exe" packaging/windows/installer.nsi
+  echo "dist/$package-setup.exe"
+  exit 0
+fi
 
 case "$platform" in
   linux) package="fossy-dancer-$version-linux-x86_64" ;;

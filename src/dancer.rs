@@ -12,7 +12,10 @@ pub fn move_names(id: &str) -> Vec<String> {
             .and_then(|entry| entry.path)
             .map(|path| sheet::move_names(Some(&path)))
             .unwrap_or_default(),
-        Kind::Model => vrm::dance::move_names(),
+        Kind::Model => vrm::dance::move_names()
+            .into_iter()
+            .chain(catalog::motion_files().iter().map(|path| catalog::motion_name(path)))
+            .collect(),
     }
 }
 

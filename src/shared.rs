@@ -1,7 +1,7 @@
 //! Lock-free state shared between the audio thread and the editor.
 
 use crate::harmony::Reading;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,17 @@ pub const DEFAULT_TEMPO: f64 = 120.0;
 /// The move shown until the Move parameter, a note or the harmony picks another: the second,
 /// because the first is the waiting animation of the built-in and 3D dancers.
 pub const DEFAULT_MOVE: usize = 1;
+
+/// Where the beat the dancer follows comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeatSource {
+    /// The transport is stopped and no steady beat is heard.
+    None,
+    /// The host's transport, while it plays.
+    Host,
+    /// The beat heard in the audio.
+    Heard,
+}
 
 /// The host transport as the audio thread last saw it.
 #[derive(Debug, Clone, Copy)]
@@ -38,6 +49,8 @@ pub struct SharedState {
     held_notes: [AtomicU64; 2],
     /// Like `stamp`, for the last note that started or ended.
     note_stamp: AtomicU64,
+    /// A [`BeatSource`], as its index.
+    beat_source: AtomicU8,
 
     /// The dance move to show (zero-based, wrapped by the number of moves the dancer has). Set by
     /// the Move parameter, by the editor, and by incoming MIDI notes, whichever came last.
@@ -65,6 +78,7 @@ impl Default for SharedState {
             stamp: AtomicU64::new(0),
             held_notes: [AtomicU64::new(0), AtomicU64::new(0)],
             note_stamp: AtomicU64::new(0),
+            beat_source: AtomicU8::new(0),
             active_move: AtomicUsize::new(DEFAULT_MOVE),
             midi_events: AtomicU32::new(0),
             last_note: AtomicI32::new(-1),
@@ -82,6 +96,24 @@ impl SharedState {
         self.tempo.store(tempo.to_bits(), Ordering::Relaxed);
         self.playing.store(playing, Ordering::Relaxed);
         self.stamp.store(self.now(), Ordering::Release);
+    }
+
+    /// Called from the audio thread once per block. Real-time safe.
+    pub fn set_beat_source(&self, source: BeatSource) {
+        let index = match source {
+            BeatSource::None => 0,
+            BeatSource::Host => 1,
+            BeatSource::Heard => 2,
+        };
+        self.beat_source.store(index, Ordering::Relaxed);
+    }
+
+    pub fn beat_source(&self) -> BeatSource {
+        match self.beat_source.load(Ordering::Relaxed) {
+            1 => BeatSource::Host,
+            2 => BeatSource::Heard,
+            _ => BeatSource::None,
+        }
     }
 
     /// Called from the audio thread when a note starts (`down`) or ends. Real-time safe.

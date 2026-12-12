@@ -3,6 +3,7 @@
 
 use super::dance::{self, Face, Timing};
 use super::model::{BlinkOverride, Model, Preset};
+use super::motion::Motion;
 use super::rig::{Pose, Rig};
 use super::spring::Springs;
 use crate::harmony::Mood;
@@ -42,6 +43,8 @@ pub struct Performer {
     mood: Mood,
     dark: f32,
     tense: f32,
+    /// Dances from motion files, played by the rows from [`dance::MOTION_ROW`] on.
+    motions: Arc<[Motion]>,
 }
 
 impl Performer {
@@ -71,7 +74,13 @@ impl Performer {
             mood: Mood::Neutral,
             dark: 0.0,
             tense: 0.0,
+            motions: Arc::from(Vec::new()),
         }
+    }
+
+    /// The dances from motion files that rows from [`dance::MOTION_ROW`] on play.
+    pub fn set_motions(&mut self, motions: Arc<[Motion]>) {
+        self.motions = motions;
     }
 
     /// Sets the mood of the music, which tints the face from the next frame on.
@@ -109,7 +118,11 @@ impl Performer {
             }
             self.row = Some(row);
         }
-        let (mut pose, mut face) = dance::pose(&self.rig, row, timing);
+        let motion = row.checked_sub(dance::MOTION_ROW).and_then(|index| self.motions.get(index));
+        let (mut pose, mut face) = match motion {
+            Some(motion) => motion.pose(&self.rig, timing),
+            None => dance::pose(&self.rig, row, timing),
+        };
         if let Some((from_pose, from_face, progress)) = &mut self.from {
             *progress += dt / TRANSITION;
             if *progress >= 1.0 {
@@ -157,7 +170,7 @@ impl Performer {
                     .collect()
             })
             .collect();
-        let blink = self.blink();
+        let blink = self.blink().max(face.blink);
         let weights = self.morph_weights(&face, blink);
         Frame { joints, weights }
     }

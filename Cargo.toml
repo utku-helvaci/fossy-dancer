@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "fossy_dancer"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.81"
 description = "A tempo-synced dancing character plugin (CLAP, VST3 and standalone) that plays Fruity Dance-style sprite sheets and VRM models"
@@ -18,7 +18,9 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683", features = ["assert_process_allocs", "standalone"] }
 nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tga", "dds"] }
+# Shift-JIS text in MMD models and motions.
+encoding_rs = "0.8"
 # 3D models: math, the glTF/VRM JSON, and OpenGL drawing inside egui. `egui_glow` must stay on the
 # version `nih_plug_egui` uses, or its paint callbacks would not be recognized.
 glam = "0.30"

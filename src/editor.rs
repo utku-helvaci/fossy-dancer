@@ -5,7 +5,7 @@ use crate::catalog::{self, display_path, DancerEntry};
 use crate::desktop::supervisor::DesktopDancer;
 use crate::harmony::{Reading, Source};
 use crate::params::{DancerParams, MAX_MOVES};
-use crate::shared::SharedState;
+use crate::shared::{BeatSource, SharedState};
 use crate::stage::{background_color, text_color, DancerView, ViewSettings};
 use crate::updates;
 use nih_plug::prelude::*;
@@ -122,6 +122,7 @@ impl Stage {
             self.dancer_menu(ui);
             self.move_menu(ui, setter);
             self.midi_light(ui);
+            self.beat_light(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button("Hide")
@@ -164,6 +165,11 @@ impl Stage {
                     });
 
                 ui.horizontal_wrapped(|ui| {
+                    toggle(ui, &params.hear_beat, setter).on_hover_text(
+                        "While the transport is stopped, dance to the beat heard in the incoming \
+                         audio. The standalone app always does. The light next to the MIDI light \
+                         flashes on the beat.",
+                    );
                     toggle(ui, &params.sync_changes, setter)
                         .on_hover_text("Finish the current row before switching to another move");
                     toggle(ui, &params.mirror, setter);
@@ -370,6 +376,29 @@ impl Stage {
             format!("MIDI input. Last note: {}", note_name(last_note))
         } else {
             String::from("MIDI input")
+        });
+    }
+
+    /// Flashes on every beat the dancer follows, in amber for the host's and in blue for one
+    /// heard in the audio.
+    fn beat_light(&self, ui: &mut Ui) {
+        let snapshot = self.shared.snapshot();
+        let source = self.shared.beat_source();
+        let since = snapshot.age.map_or(0.0, |age| age.as_secs_f64());
+        let beat = snapshot.beat + since * snapshot.tempo / 60.0;
+        let lit = source != BeatSource::None && beat.rem_euclid(1.0) < 0.15;
+
+        let (rect, response) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+        let color = match source {
+            _ if !lit => ui.visuals().widgets.inactive.bg_fill,
+            BeatSource::Heard => Color32::from_rgb(90, 170, 255),
+            _ => Color32::from_rgb(255, 190, 70),
+        };
+        ui.painter().circle_filled(rect.center(), 4.5, color);
+        response.on_hover_text(match source {
+            BeatSource::Host => format!("Beat: {:.0} BPM, from the host", snapshot.tempo),
+            BeatSource::Heard => format!("Beat: {:.0} BPM, heard in the audio", snapshot.tempo),
+            BeatSource::None => String::from("Beat: none. The transport is stopped and no steady beat is heard."),
         });
     }
 

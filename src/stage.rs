@@ -8,6 +8,7 @@ use crate::params::{Background, DancerParams, StoppedMode};
 use crate::sheet::{self, DecodedSheet, FRAMES_PER_ROW};
 use crate::shared::{SharedState, TransportSnapshot};
 use crate::vrm::dance::{self, Timing};
+use crate::vrm::motion::Motion;
 use crate::vrm::performer::Performer;
 use crate::vrm::render::{self, Placement, Renderer};
 use crate::vrm::Model;
@@ -109,6 +110,8 @@ enum Shown {
     Model {
         performer: Box<Performer>,
         renderer: Arc<Mutex<Renderer>>,
+        /// Dances from motion files, played after the built-in moves.
+        motions: Arc<[Motion]>,
     },
 }
 
@@ -123,7 +126,7 @@ impl Shown {
     fn row_count(&self) -> usize {
         match self {
             Shown::Sheet { sheet, .. } => sheet.rows.len(),
-            Shown::Model { .. } => dance::ROW_NAMES.len(),
+            Shown::Model { motions, .. } => dance::MOTION_ROW + motions.len(),
         }
     }
 
@@ -138,21 +141,33 @@ impl Shown {
     fn move_row(&self, index: usize) -> usize {
         match self {
             Shown::Sheet { sheet, .. } => sheet.move_rows[index % sheet.move_rows.len()],
-            Shown::Model { .. } => index % dance::HELD_ROW,
+            Shown::Model { motions, .. } => {
+                // The built-in moves, then the motions; the held row sits between them.
+                let index = index % (dance::HELD_ROW + motions.len());
+                if index < dance::HELD_ROW {
+                    index
+                } else {
+                    dance::MOTION_ROW + index - dance::HELD_ROW
+                }
+            }
         }
     }
 
     fn move_names(&self) -> Vec<String> {
         match self {
             Shown::Sheet { sheet, .. } => sheet.move_names(),
-            Shown::Model { .. } => dance::move_names(),
+            Shown::Model { motions, .. } => dance::move_names()
+                .into_iter()
+                .chain(motions.iter().map(|motion| motion.name.replace('_', " ")))
+                .collect(),
         }
     }
 }
 
 enum Loaded {
     Sheet(DecodedSheet),
-    Model(Arc<Model>),
+    /// A model, the motions from the dancer folders, and what went wrong reading some of them.
+    Model(Arc<Model>, Arc<[Motion]>, Option<String>),
 }
 
 /// A dancer being loaded on a background thread.
@@ -204,7 +219,7 @@ impl DancerView {
     pub fn new_context(&mut self) {
         match &mut self.shown {
             Some(Shown::Sheet { textures, .. }) => textures.clear(),
-            Some(Shown::Model { performer, renderer }) => {
+            Some(Shown::Model { performer, renderer, .. }) => {
                 *renderer = Arc::new(Mutex::new(Renderer::new(performer.model().clone())));
             }
             None => {}
@@ -215,8 +230,15 @@ impl DancerView {
         self.last_frame = None;
     }
 
+    /// Looks for dancers again, and for motions, which a 3D dancer on show then loads anew.
     pub fn rescan(&mut self) {
         self.catalog = catalog::scan();
+        if let Some(shown @ Shown::Model { .. }) = &self.shown {
+            let id = shown.id().to_owned();
+            if let Some(entry) = self.catalog.iter().find(|entry| entry.id == id).cloned() {
+                self.start_loading(entry);
+            }
+        }
     }
 
     pub fn catalog(&self) -> &[DancerEntry] {
@@ -281,7 +303,10 @@ impl DancerView {
             .name(String::from("fossy-dancer-loader"))
             .spawn(move || {
                 let loaded = match (entry.kind(), &entry.path) {
-                    (Kind::Model, Some(path)) => Model::load(path, &entry.id).map(|model| Loaded::Model(Arc::new(model))),
+                    (Kind::Model, Some(path)) => Model::load(path, &entry.id).map(|model| {
+                        let (motions, problem) = load_motions();
+                        Loaded::Model(Arc::new(model), motions, problem)
+                    }),
                     _ => sheet::load(&entry).map(Loaded::Sheet),
                 };
                 if let Ok(mut slot) = slot.lock() {
@@ -324,11 +349,14 @@ impl DancerView {
                             pixel_art: false,
                         }
                     }
-                    Loaded::Model(model) => {
-                        self.status = model.warning.clone();
+                    Loaded::Model(model, motions, problem) => {
+                        self.status = model.warning.clone().or(problem);
+                        let mut performer = Box::new(Performer::new(model.clone()));
+                        performer.set_motions(motions.clone());
                         Shown::Model {
-                            renderer: Arc::new(Mutex::new(Renderer::new(model.clone()))),
-                            performer: Box::new(Performer::new(model)),
+                            renderer: Arc::new(Mutex::new(Renderer::new(model))),
+                            performer,
+                            motions,
                         }
                     }
                 });
@@ -474,7 +502,7 @@ impl DancerView {
                 draw_sheet(painter, &layout, &textures[row], frame, between, settings);
                 layout.body
             }
-            Shown::Model { performer, renderer } => {
+            Shown::Model { performer, renderer, .. } => {
                 let timing = Timing {
                     phase: (position - cycle) as f32,
                     cycle: cycle as i64,
@@ -533,6 +561,25 @@ impl DancerView {
             })),
         });
     }
+}
+
+/// Reads the motion files in the dancer folders, and says which could not be read.
+fn load_motions() -> (Arc<[Motion]>, Option<String>) {
+    let mut motions = Vec::new();
+    let mut failed = Vec::new();
+    for path in catalog::motion_files() {
+        match Motion::load(&path) {
+            Ok(motion) => motions.push(motion),
+            Err(_) => failed.push(catalog::motion_name(&path)),
+        }
+    }
+    let problem = (!failed.is_empty()).then(|| {
+        format!(
+            "These motions are no dances, or could not be read: {}. Camera and face-only motions have no moves.",
+            failed.join(", ")
+        )
+    });
+    (Arc::from(motions), problem)
 }
 
 /// Where the dancer and its reflection go.

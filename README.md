@@ -3,7 +3,8 @@
 A character that dances in time with your DAW. It is a plugin for Linux, Windows and macOS (CLAP
 and VST3, plus a standalone app) built with [nih-plug](https://github.com/robbert-vdh/nih-plug). It
 plays sprite sheets in the same format as FL Studio's Fruity Dance, so existing Fruity Dance
-dancers work unchanged, and 3D avatars in the VRM format. The dancer can also leave the plugin
+dancers work unchanged, and 3D models: VRM avatars and MikuMikuDance (MMD) models. 3D dancers can
+also dance motions from files, from MMD and VRM animations. The dancer can also leave the plugin
 window and dance right on your desktop.
 
 <p align="center">
@@ -23,6 +24,8 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
 - Dances in sync with the host's tempo and song position. While the transport is stopped it
   plays the first row (the idle animation), keeps dancing at the last tempo, or freezes. Notes
   played live, from a MIDI keyboard for example, make it dance then too.
+- Hears the beat: without a playing transport, it finds the tempo and the beats in the audio
+  coming in and dances to them. See [Hearing the beat](#hearing-the-beat).
 - Notes select moves: the base note (C4 by default) plays the first move, the next semitone the
   second move, and so on. The Move parameter can also be automated.
 - Or let music theory choose: the dancer finds the key and the chords and gives every chord of
@@ -37,8 +40,10 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
   dancer, and double-click to put it back in the middle.
 - Chroma-key backgrounds (green, blue or magenta), and controls you can hide, for capturing the
   window in OBS.
-- 3D dancers: VRM avatars (VRM 0.x and 1.0) with toon shading, hair and clothes that swing, and
-  facial expressions. See [3D models](#3d-models-vrm).
+- 3D dancers: VRM avatars (VRM 0.x and 1.0) and MikuMikuDance models (PMX and PMD), with toon
+  shading, hair and clothes that swing, and facial expressions. See [3D models](#3d-models).
+- Imported moves: 3D dancers also dance motions from files, MikuMikuDance's VMD and VRM
+  animations (VRMA), in time with the music. See [Motions](#motions).
 - A desktop dancer: the dancer in a borderless window with a transparent background, on top of
   your other windows. See [Desktop dancer](#desktop-dancer).
 - Tells you when a new version is out. See [Update check](#update-check).
@@ -54,7 +59,11 @@ in `~/.clap` and `~/.vst3` and the standalone app in `~/.local/bin/fossy-dancer`
 `install.sh --uninstall` removes them again. On Arch you can build a package instead; see
 [Arch Linux package](#arch-linux-package).
 
-**Windows** (10 and 11, 64-bit): unpack `fossy-dancer-<version>-windows-x86_64.zip`, then:
+**Windows** (10 and 11, 64-bit): run `fossy-dancer-<version>-windows-x86_64-setup.exe`. It
+installs the VST3 plugin to `C:\Program Files\Common Files\VST3\`, the CLAP plugin to
+`C:\Program Files\Common Files\CLAP\` and the app to `C:\Program Files\Fossy Dancer\`, with
+Start menu shortcuts, and it adds an uninstaller to Windows' list of apps. Or, without the
+installer, unpack `fossy-dancer-<version>-windows-x86_64.zip`, then:
 
 1. Copy the `Fossy Dancer.vst3` folder to `C:\Program Files\Common Files\VST3\`.
 2. Copy `Fossy Dancer.clap` to `C:\Program Files\Common Files\CLAP\`.
@@ -62,8 +71,8 @@ in `~/.clap` and `~/.vst3` and the standalone app in `~/.local/bin/fossy-dancer`
    The CLAP plugin looks for it there to show the [desktop dancer](#desktop-dancer). The VST3
    plugin brings its own copy.
 
-The files are not signed, so SmartScreen may warn you the first time you start the app. Choose
-**More info**, then **Run anyway**.
+The installer and the files are not signed, so SmartScreen may warn you the first time you start
+them. Choose **More info**, then **Run anyway**.
 
 **macOS** (11 and later, Apple silicon and Intel): unpack
 `fossy-dancer-<version>-macos-universal.zip`, then:
@@ -97,8 +106,8 @@ scripts/install.sh                            # build, then install for the curr
 ```
 
 `install.sh` puts the CLAP plugin in `~/.clap`, the VST3 plugin in `~/.vst3` and the standalone
-app in `~/.local/bin/fossy-dancer`. It also copies `assets/dancers/` and the models in
-`assets/vrm/` to `~/.local/share/fossy-dancer/dancers/`.
+app in `~/.local/bin/fossy-dancer`. It also copies `assets/dancers/`, the models in
+`assets/vrm/` and the folders in `assets/mmd/` to `~/.local/share/fossy-dancer/dancers/`.
 
 The desktop dancer also loads libxkbcommon-x11, libXcursor, libXi and libEGL when it starts.
 Desktops nearly always have them already.
@@ -118,6 +127,10 @@ This writes `dist/fossy-dancer-<version>-windows-x86_64.zip`, which installs as 
 [Installing](#installing). On Windows itself, install Rust and run
 `cargo xtask bundle fossy_dancer --release`, then `bash scripts/package.sh windows` to pack the
 same archive.
+
+`scripts/package.sh windows-installer` then wraps that archive in
+`dist/fossy-dancer-<version>-windows-x86_64-setup.exe`. It needs NSIS's `makensis`, which runs
+on Linux too (`sudo apt install nsis`); the installer script is `packaging/windows/installer.nsi`.
 
 ### macOS
 
@@ -162,12 +175,15 @@ If you used `scripts/install.sh` before, delete the copies it made in `~/.clap`,
 ### Tests
 
 Run the tests with `cargo test`. To see every frame of the built-in dancer, run
-`cargo test export_doodle -- --ignored`, which writes the sheet to `target/doodle.png`.
+`cargo test export_doodle -- --ignored`, which writes the sheet to `target/doodle.png`. To see
+what the beat detection hears in a song, run
+`BEAT_WAV=song.wav cargo test --release hears_a_wav_file -- --ignored --nocapture` (16-bit WAV).
 
 Tests that need the models from `scripts/fetch-assets.sh` skip them when they are missing. To see
-every move of every model in `assets/vrm/`, run
+every move of every model in `assets/vrm/` and `assets/mmd/`, run
 `cargo test --release --lib vrm_snapshots -- --ignored`, which writes one picture per model to
-`target/vrm-snapshots/`. It renders without a window, so it needs a GPU driver with EGL.
+`target/vrm-snapshots/`. With `FOSSY_SNAPSHOT_MOTION=path/to/dance.vmd` it shows moments of that
+motion instead. It renders without a window, so it needs a GPU driver with EGL.
 
 ## Using it
 
@@ -182,17 +198,35 @@ every move of every model in `assets/vrm/`, run
    second, and so on. The move menu lists the note for each move. Some DAWs, such as FL Studio
    and Ableton Live, call MIDI note 60 "C3".
 
-The dancer dances while the song plays. While the transport is stopped it does what **When
-stopped** says, except while you play notes to it: then it dances until two beats after the last
-note ends. At normal speed, one row of 8 frames lasts 2 beats. Speed scales that from 1/4x to 4x.
+The dancer dances while the song plays. While the transport is stopped it dances to the beat it
+hears in the audio, if there is one, and to notes you play to it, until two beats after the last
+one ends. Otherwise it does what **When stopped** says. At normal speed, one row of 8 frames
+lasts 2 beats. Speed scales that from 1/4x to 4x.
+
+The light next to the MIDI light flashes on every beat the dancer follows: amber for the host's,
+blue for a beat heard in the audio. Hover it to see the tempo.
+
+### Hearing the beat
+
+With **Hear the beat** on (under **Settings**, on by default), Fossy Dancer listens to its audio
+input whenever the transport is not playing. It splits the audio into bands from the kick drum
+to the cymbals, finds where sounds start, works out how fast they repeat over the last few
+seconds, and dances on the beats it finds. It needs a few seconds of steady rhythm to lock on,
+holds through short breaks, and lets go after about a second and a half of silence. Most dance
+music has a tempo between 90 and 160 BPM; very fast music may be danced at half speed.
+
+Put Fossy Dancer on a track or bus that plays audio, after the instrument if the track has one.
+A MIDI track without an instrument before it has no audio to listen to.
 
 ### Standalone
 
 `fossy-dancer` (or `target/bundled/Fossy Dancer`) runs without a DAW. Run `fossy-dancer
---help` to see the audio and MIDI options. With `--backend jack` it takes MIDI from JACK and
-follows JACK transport, and while that is stopped it dances to the notes it receives. On
-PipeWire, start it through `pw-jack`. Otherwise it dances at the tempo given with `--tempo`.
-Add `--desktop` to show the dancer on the desktop right away.
+--help` to see the audio and MIDI options. The app always listens for the beat in its audio
+input, so route music into it (on PipeWire, connect a player's output to it in a patchbay such as
+qpwgraph) and it dances along. Without a beat, with `--backend jack` it follows JACK transport
+and dances to the MIDI notes it receives; on PipeWire, start it through `pw-jack`. Otherwise it
+dances at the tempo given with `--tempo`. Add `--desktop` to show the dancer on the desktop right
+away.
 
 ### Desktop dancer
 
@@ -272,7 +306,7 @@ app.
 
 ## Dancers
 
-Fossy Dancer looks for sprite sheets and VRM models in these places, in this order:
+Fossy Dancer looks for sprite sheets, 3D models and motions in these places, in this order:
 
 1. The folders listed in `$FOSSY_DANCER_PATH`, separated by `:` (`;` on Windows).
 2. `~/.local/share/fossy-dancer/dancers/` (`$XDG_DATA_HOME/fossy-dancer/dancers/`). On Windows
@@ -302,7 +336,7 @@ Sheets without a text file still load. In that case the row count is guessed fro
 proportions. [FruityDancitor](https://github.com/TheWilley/FruityDancitor) is a good editor for
 making your own sheets, for example from GIFs.
 
-### 3D models (VRM)
+### 3D models
 
 Fossy Dancer also plays [VRM](https://vrm.dev/en/) avatars: `.vrm` files in version 0.x or 1.0,
 like the ones VRoid Studio exports. Put the file in a dancer folder, and it shows up in the
@@ -311,19 +345,44 @@ moves (Bounce, Sway, Raise the roof, Kick, Clap, Spin and Wave, with Waiting as 
 animation and Held while you hold the mouse button), and notes select them as they do a sheet's
 rows.
 
+MikuMikuDance models work the same way: `.pmx` and `.pmd` files. Copy the model's whole folder,
+with its textures, into a dancer folder. Fossy Dancer finds the model's skeleton by MMD's
+standard bone names (センター, 上半身, 左腕 and so on, and the leg "D" bones of models that have
+them), raises its arms out of MMD's A-pose for the moves, and makes the bones that MMD's physics
+moves (hair, skirts, ribbons) swing as spring bones. Its facial morphs (まばたき, 笑い, あ, お
+and others) become the expressions. A folder with a PMX or PMD file in it is not searched for
+sprite sheets, so the model's textures do not show up as dancers.
+
 Models are drawn with their toon materials (MToon, including outlines, rim light and matcaps).
 Spring bones make hair and clothes swing, also when you drag the desktop dancer around.
 Constraints, facial expressions and blinking are supported too. Mirror, Size, Reflect and
 Pixel art work as they do for sheets.
 
 Every VRM model states its terms of use. The plugin window shows the model's title, authors and
-license under the controls. Follow them, for example the model's rules on credit and commercial
-use.
+license under the controls. MMD models come with a readme that states theirs. Follow them, for
+example the model's rules on credit and commercial use.
+
+### Motions
+
+3D dancers can also dance motions from files: MikuMikuDance's VMD motions (the kind MMD dance
+videos are made with) and VRM animations (`.vrma`). Put them in a dancer folder, next to the
+models or in a folder of their own, and press **Rescan**. Each one becomes an extra move after
+the built-in ones, named after its file, for every 3D dancer, VRM or MMD. Notes and the Move
+parameter select them like any other move.
+
+A motion plays in time with the music: Fossy Dancer works out the tempo the motion was made for
+from how its movement repeats, and plays it faster or slower to match the song. To give it the
+tempo yourself, put it in the file name, like `wavefile_131bpm.vmd`. Motions loop, follow the
+song position, and stay in the middle of the stage even when the original dance walks about.
+
+VMD motions are made for MMD's own model, so on other models the hands may not meet exactly
+where they did in the original. Leg IK keeps the feet on the floor. Camera motions and motions
+that only move the face are not dances, and are skipped.
 
 ### What `fetch-assets.sh` downloads
 
-Sprite sheets go to `assets/dancers/`, and VRM models to `assets/vrm/`, where the tests look for
-them.
+Sprite sheets go to `assets/dancers/`, VRM models to `assets/vrm/`, and MMD models and motions
+to `assets/mmd/`, where the tests look for them.
 
 | Dancer | Source | Rights |
 |---|---|---|
@@ -332,6 +391,10 @@ them.
 | Seed-san (3D) | Sample model from [vrm-c/vrm-specification](https://github.com/vrm-c/vrm-specification), pinned to a commit | © VirtualCast, Inc., [VRM Public License 1.0](https://vrm.dev/licenses/1.0/), credit required |
 | VRM1 Constraint Twist Sample (3D) | Sample model from [vrm-c/vrm-specification](https://github.com/vrm-c/vrm-specification), pinned to a commit | © pixiv Inc., [VRM Public License 1.0](https://vrm.dev/licenses/1.0/) |
 | AliciaSolid (3D) | Test model from [vrm-c/UniVRM](https://github.com/vrm-c/UniVRM), pinned to a commit | © DWANGO Co., Ltd., [Alicia Solid terms of use](https://3d.nicovideo.jp/alicia/rule.html) |
+| Gene (MMD model) and two of its motions | The light version from [mmdagent-ex/gene](https://github.com/mmdagent-ex/gene), pinned to a commit | CG-CA Gene © 2023 by Nagoya Institute of Technology, Moonshot R&D Goal 1 Avatar Symbiotic Society, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the design is for academic and personal non-commercial use |
+| Miku Ver.2 (MMD model) | The model that comes with MikuMikuDance, from three.js's r160 examples | By Animasa; Hatsune Miku © Crypton Future Media, [piapro guidelines](https://piapro.net/en_for_creators.html) |
+| WAVEFILE (VMD dance) | From three.js's r160 examples. Motion by hino, song by ラマーズP | Free to modify and redistribute; commercial use needs the author's consent |
+| three-vrm test (VRMA) | Test animation from [pixiv/three-vrm](https://github.com/pixiv/three-vrm), pinned to a commit | © pixiv Inc., MIT |
 
 If you own FL Studio, `FL_STUDIO_DIR="/path/to/FL Studio" scripts/fetch-assets.sh` also copies
 its stock Fruity Dance sheets.
@@ -342,9 +405,15 @@ in release archives.
 
 ## Troubleshooting
 
-- **The dancer does not dance.** It dances while the song plays, or while you play notes to it.
-  With the transport stopped and no notes coming in, it waits, unless **When stopped** is set to
-  **Keep dancing**. Also check the move menu: **Waiting** is the idle animation of the built-in
+- **The standalone app hears nothing.** With JACK, its audio inputs are not connected
+  automatically. Connect a player's output to them in a patchbay such as qpwgraph or Helvum, or
+  start it with `--connect-jack-inputs`.
+- **The standalone app stops reacting to audio and MIDI on PipeWire.** nih-plug's JACK support
+  stops when the buffer size changes, which PipeWire does when other apps start playing. Start the
+  app with a fixed buffer size: `PIPEWIRE_QUANTUM=1024/48000 pw-jack fossy-dancer`.
+- **The dancer does not dance.** It dances while the song plays, to a beat it hears in the
+  audio, or while you play notes to it. With the transport stopped and neither coming in, it
+  waits, unless **When stopped** is set to **Keep dancing**. Also check the move menu: **Waiting** is the idle animation of the built-in
   and 3D dancers, and projects saved with version 0.3.0 or older start on it.
 - **Ardour does not list Fossy Dancer after an update.** Ardour leaves out plugins that changed
   since it last scanned them. Open **Window > Plugin Manager** and press **Discover New/Updated**.

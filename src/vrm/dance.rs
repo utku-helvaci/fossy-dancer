@@ -23,6 +23,8 @@ pub const ROW_NAMES: [&str; 9] = [
 ];
 
 pub const HELD_ROW: usize = ROW_NAMES.len() - 1;
+/// Rows from this one on play motions from files, in the order the stage lists them.
+pub const MOTION_ROW: usize = ROW_NAMES.len();
 
 pub fn move_names() -> Vec<String> {
     ROW_NAMES[..HELD_ROW]
@@ -40,6 +42,8 @@ pub struct Face {
     pub sad: f32,
     pub aa: f32,
     pub oh: f32,
+    /// Closes the eyes on top of the dancer's own blinking.
+    pub blink: f32,
 }
 
 impl Face {
@@ -64,6 +68,7 @@ impl Face {
             sad: mix(self.sad, other.sad),
             aa: mix(self.aa, other.aa),
             oh: mix(self.oh, other.oh),
+            blink: mix(self.blink, other.blink),
         }
     }
 }

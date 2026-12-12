@@ -365,7 +365,7 @@ fn vec4(value: &Value) -> Option<[f32; 4]> {
     numbers(value)
 }
 
-fn srgb_to_linear([r, g, b, a]: [f32; 4]) -> [f32; 4] {
+pub(super) fn srgb_to_linear([r, g, b, a]: [f32; 4]) -> [f32; 4] {
     let decode = |channel: f32| {
         if channel <= 0.04045 {
             channel / 12.92

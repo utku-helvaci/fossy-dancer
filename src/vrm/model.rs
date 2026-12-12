@@ -16,6 +16,15 @@ const VRM0_TAIL_LENGTH: f32 = 0.07;
 /// Refuse absurdly large models instead of running out of memory.
 const MAX_FILE_SIZE: u64 = 1 << 30;
 
+/// The pose a model's skeleton rests in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestPose {
+    /// A T-pose, as VRM requires.
+    TPose,
+    /// An MMD model's pose: arms down at an angle, and every bone without rotation.
+    Mmd,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Version {
     Vrm0,
@@ -205,8 +214,9 @@ pub struct Model {
     /// Rotation applied above the root nodes so that every model faces +Z. VRM 0.x models face
     /// -Z, so they are turned around.
     pub root_rotation: Quat,
-    /// World transforms in the rest pose (a T-pose), with `root_rotation` applied.
+    /// World transforms in the rest pose, with `root_rotation` applied.
     pub rest_world: Vec<Mat4>,
+    pub rest_pose: RestPose,
     pub humanoid: Humanoid,
     pub vertex_sets: Vec<VertexSet>,
     pub primitives: Vec<Primitive>,
@@ -226,7 +236,12 @@ pub struct Model {
 }
 
 impl Model {
+    /// Loads a VRM model, or an MMD model (PMX or PMD).
     pub fn load(path: &Path, id: &str) -> Result<Model, String> {
+        let extension = path.extension().map(|extension| extension.to_string_lossy().to_lowercase());
+        if matches!(extension.as_deref(), Some("pmx" | "pmd")) {
+            return super::mmd::load(path, id);
+        }
         let size = std::fs::metadata(path)
             .map_err(|err| format!("Could not read {}: {err}", path.display()))?
             .len();
@@ -343,6 +358,7 @@ impl Model {
             order,
             root_rotation,
             rest_world,
+            rest_pose: RestPose::TPose,
             humanoid,
             vertex_sets: meshes.vertex_sets,
             primitives: meshes.primitives,
@@ -367,7 +383,7 @@ impl Model {
     }
 
     /// The box around every vertex in the rest pose.
-    fn rest_bounds(&self) -> Option<(Vec3, Vec3)> {
+    pub(super) fn rest_bounds(&self) -> Option<(Vec3, Vec3)> {
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
         for instance in &self.instances {
@@ -403,7 +419,7 @@ impl Model {
     }
 }
 
-fn read_nodes(glb: &Glb) -> Result<Vec<Node>, String> {
+pub(super) fn read_nodes(glb: &Glb) -> Result<Vec<Node>, String> {
     let count = glb.doc.nodes.len();
     let mut nodes: Vec<Node> = glb
         .doc
@@ -442,7 +458,7 @@ fn read_nodes(glb: &Glb) -> Result<Vec<Node>, String> {
 
 /// Parents before children, starting from every node without a parent. Nodes in a cycle are
 /// never reached, so they are left out.
-fn hierarchy_order(nodes: &[Node]) -> Vec<usize> {
+pub(super) fn hierarchy_order(nodes: &[Node]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..nodes.len())
         .filter(|&node| nodes[node].parent.is_none())
         .collect();
@@ -836,7 +852,11 @@ fn decode_images(
 }
 
 fn decode_image(glb: &Glb, index: usize) -> Result<DecodedImage, String> {
-    let bytes = glb.image_bytes(index)?;
+    decode_image_bytes(glb.image_bytes(index)?)
+}
+
+/// Decodes an image file's bytes (PNG, JPEG, BMP, TGA, DDS or GIF), scaling large ones down.
+pub(super) fn decode_image_bytes(bytes: &[u8]) -> Result<DecodedImage, String> {
     let mut image = image::load_from_memory(bytes)
         .map_err(|err| err.to_string())?
         .into_rgba8();

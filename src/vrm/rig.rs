@@ -6,9 +6,13 @@
 //! orientations are: for a bone `b` whose parent node rests at world rotation `Wp`, the local
 //! rotation is `Wp⁻¹ · n · Wb`, where `n` is the normalized rotation and `Wb` the bone's rest
 //! world rotation.
+//!
+//! MMD models rest in an A-pose, arms angled down. Each of their arm bones gets a correction `C`,
+//! a world rotation that turns it from its rest into the T-pose, so the local rotation becomes
+//! `Wp⁻¹ · Cp⁻¹ · n · C · Wb`, with `Cp` the correction of the bone's humanoid parent.
 
 use super::humanoid::{Bone, BONE_COUNT};
-use super::model::Model;
+use super::model::{Model, RestPose};
 use glam::{Mat3, Mat4, Quat, Vec3};
 
 /// A pose: each humanoid bone's rotation relative to its humanoid parent, in the normalized
@@ -50,7 +54,7 @@ impl Pose {
 
 /// The humanoid parent of each bone, as the VRM specification arranges them, whether or not
 /// the model has the parent.
-fn humanoid_parent(bone: Bone) -> Option<Bone> {
+pub(super) fn humanoid_parent(bone: Bone) -> Option<Bone> {
     use Bone::*;
     Some(match bone {
         Hips => return None,
@@ -109,6 +113,9 @@ struct RigBone {
     /// Inverse rest world rotation of the bone's parent node.
     parent_rest_inverse: Quat,
     rest: Quat,
+    /// Turns the bone from its rest into the T-pose, and the inverse of its parent's.
+    correction: Quat,
+    parent_correction_inverse: Quat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +167,8 @@ impl Rig {
                 present_parent,
                 parent_rest_inverse: parent_rest.inverse(),
                 rest: rest_rotation(node),
+                correction: Quat::IDENTITY,
+                parent_correction_inverse: Quat::IDENTITY,
             });
             rest_positions[bone.index()] = model.rest_world[node].w_axis.truncate();
         }
@@ -168,6 +177,17 @@ impl Rig {
             if bones[bone.index()].is_none() {
                 if let Some(parent) = humanoid_parent(bone) {
                     rest_positions[bone.index()] = rest_positions[parent.index()];
+                }
+            }
+        }
+        if model.rest_pose == RestPose::Mmd {
+            let corrections = t_pose_corrections(|bone| model.humanoid.node(bone).is_some(), &rest_positions);
+            for &bone in Bone::ALL {
+                if let Some(rig_bone) = &mut bones[bone.index()] {
+                    rig_bone.correction = corrections[bone.index()];
+                    rig_bone.parent_correction_inverse = rig_bone
+                        .present_parent
+                        .map_or(Quat::IDENTITY, |parent| corrections[parent.index()].inverse());
                 }
             }
         }
@@ -222,8 +242,12 @@ impl Rig {
             // The rotation relative to the nearest bone the model has, which folds in the
             // rotations of bones it lacks.
             let normalized = parent_world.inverse() * world[bone.index()];
-            locals[rig_bone.node].1 =
-                (rig_bone.parent_rest_inverse * normalized * rig_bone.rest).normalize();
+            locals[rig_bone.node].1 = (rig_bone.parent_rest_inverse
+                * rig_bone.parent_correction_inverse
+                * normalized
+                * rig_bone.correction
+                * rig_bone.rest)
+                .normalize();
         }
         let (translation, _, _) = &mut locals[self.hips_node];
         *translation = rest[self.hips_node].0 + self.hips_offset_to_local * pose.hips_offset;
@@ -292,6 +316,43 @@ impl Rig {
         pose.set(lower, lower_local);
         pose.set(foot, lower_world.inverse() * foot_rotation);
     }
+}
+
+/// For each bone, the world rotation that turns it from an A-pose into the T-pose: arms and
+/// hands straight out to the sides and shoulders level. Bones below take on their parent's.
+pub(super) fn t_pose_corrections(has: impl Fn(Bone) -> bool, rest_positions: &[Vec3; BONE_COUNT]) -> [Quat; BONE_COUNT] {
+    use Bone::*;
+    let mut corrections = [Quat::IDENTITY; BONE_COUNT];
+    for &bone in Bone::ALL {
+        let parent = humanoid_parent(bone).map_or(Quat::IDENTITY, |parent| corrections[parent.index()]);
+        corrections[bone.index()] = parent;
+        let (child, side, level_only) = match bone {
+            LeftShoulder => (LeftUpperArm, Side::Left, true),
+            RightShoulder => (RightUpperArm, Side::Right, true),
+            LeftUpperArm => (LeftLowerArm, Side::Left, false),
+            RightUpperArm => (RightLowerArm, Side::Right, false),
+            LeftLowerArm => (LeftHand, Side::Left, false),
+            RightLowerArm => (RightHand, Side::Right, false),
+            LeftHand => (LeftMiddleProximal, Side::Left, false),
+            RightHand => (RightMiddleProximal, Side::Right, false),
+            _ => continue,
+        };
+        if !has(bone) || !has(child) {
+            continue;
+        }
+        let Some(along) = (parent * (rest_positions[child.index()] - rest_positions[bone.index()])).try_normalize()
+        else {
+            continue;
+        };
+        let outward = Vec3::X * side.sign();
+        let target = if level_only {
+            Vec3::new(along.x, 0.0, along.z).try_normalize().unwrap_or(outward)
+        } else {
+            outward
+        };
+        corrections[bone.index()] = Quat::from_rotation_arc(along, target) * parent;
+    }
+    corrections
 }
 
 #[cfg(test)]

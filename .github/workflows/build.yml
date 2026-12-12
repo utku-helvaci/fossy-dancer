@@ -1,5 +1,6 @@
-# Builds and tests Fossy Dancer on Linux, Windows and macOS. For a tag like v1.2.3 it also packs
-# release archives and attaches them to a draft release, which you publish on GitHub by hand.
+# Builds and tests Fossy Dancer on Linux, Windows and macOS, and wraps the Windows build in an
+# installer. For a tag like v1.2.3 it also attaches the release archives and the installer to a
+# draft release, which you publish on GitHub by hand.
 name: Build
 
 on:
@@ -56,6 +57,27 @@ jobs:
           name: windows
           path: dist/*
 
+  windows-installer:
+    name: Windows installer
+    needs: windows
+    # NSIS builds Windows installers on Linux just as well.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: dist
+      - name: Install NSIS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nsis
+      - run: scripts/package.sh windows-installer
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: dist/*-setup.exe
+
   macos:
     name: macOS
     runs-on: macos-15
@@ -77,7 +99,7 @@ jobs:
   release:
     name: Draft release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, macos]
+    needs: [linux, windows, windows-installer, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

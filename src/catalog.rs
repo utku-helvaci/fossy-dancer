@@ -1,4 +1,5 @@
-//! Finding dancers: the built-in dancer, sprite sheets and VRM models in the dancer folders.
+//! Finding dancers: the built-in dancer, sprite sheets, and VRM and MMD models in the dancer
+//! folders; and motion files, which 3D dancers dance as extra moves.
 
 use crate::builtin;
 use crate::params::BUILTIN_DANCER;
@@ -6,7 +7,12 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "bmp", "gif"];
-const MODEL_EXTENSION: &str = "vrm";
+/// VRM models, and MikuMikuDance's PMX and PMD.
+const MODEL_EXTENSIONS: [&str; 3] = ["vrm", "pmx", "pmd"];
+/// Motions: MikuMikuDance's, and VRM animations.
+const MOTION_EXTENSIONS: [&str; 2] = ["vmd", "vrma"];
+/// MMD models come with their textures in their folder; those are not sprite sheets.
+const MMD_EXTENSIONS: [&str; 2] = ["pmx", "pmd"];
 /// How many levels of subfolders of a dancer folder are searched.
 const MAX_SCAN_DEPTH: usize = 2;
 
@@ -19,8 +25,9 @@ pub enum Kind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DancerEntry {
-    /// What a project stores: [`BUILTIN_DANCER`], a sheet's file name without extension, or a VRM
-    /// model's file name with its `.vrm` extension (so `Name.png` and `Name.vrm` can coexist).
+    /// What a project stores: [`BUILTIN_DANCER`], a sheet's file name without extension, or a
+    /// model's file name with its extension, like `Name.vrm` (so `Name.png` and `Name.vrm` can
+    /// coexist).
     pub id: String,
     /// The image or model file, or `None` for the built-in dancer.
     pub path: Option<PathBuf>,
@@ -51,14 +58,14 @@ impl DancerEntry {
 pub fn kind_of(id: &str) -> Kind {
     if id == BUILTIN_DANCER {
         Kind::Builtin
-    } else if has_extension(Path::new(id), &[MODEL_EXTENSION]) {
+    } else if has_extension(Path::new(id), &MODEL_EXTENSIONS) {
         Kind::Model
     } else {
         Kind::Sheet
     }
 }
 
-/// A model id without its `.vrm` extension.
+/// A model id without its extension.
 fn model_stem(id: &str) -> &str {
     Path::new(id)
         .file_stem()
@@ -187,9 +194,10 @@ pub fn scan_dirs(dirs: &[PathBuf]) -> Vec<DancerEntry> {
 }
 
 fn id_for(path: &Path) -> Option<String> {
-    if has_extension(path, &[MODEL_EXTENSION]) {
+    if has_extension(path, &MODEL_EXTENSIONS) {
         let stem = path.file_stem()?.to_str()?;
-        Some(format!("{stem}.{MODEL_EXTENSION}"))
+        let extension = path.extension()?.to_str()?.to_lowercase();
+        Some(format!("{stem}.{extension}"))
     } else {
         Some(path.file_stem()?.to_str()?.to_owned())
     }
@@ -199,19 +207,69 @@ fn collect_dancers(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return;
     };
+    let entries: Vec<PathBuf> = read_dir
+        .flatten()
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .map(|entry| entry.path())
+        .collect();
 
-    for entry in read_dir.flatten() {
+    // A folder with an MMD model holds its textures, not sprite sheets.
+    let models_only = entries
+        .iter()
+        .any(|path| path.is_file() && has_extension(path, &MMD_EXTENSIONS));
+    for path in entries {
+        if path.is_dir() {
+            if depth < MAX_SCAN_DEPTH && !models_only {
+                collect_dancers(&path, depth + 1, files);
+            }
+        } else if has_extension(&path, &MODEL_EXTENSIONS) || (!models_only && has_extension(&path, &IMAGE_EXTENSIONS)) {
+            files.push(path);
+        }
+    }
+}
+
+/// Motion files in the dancer folders, sorted by name. Of two with the same name, the one found
+/// first wins.
+pub fn motion_files() -> Vec<PathBuf> {
+    motion_files_in(&search_dirs())
+}
+
+fn motion_files_in(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut seen = HashSet::new();
+    for dir in dirs {
+        let mut files = Vec::new();
+        collect_motions(dir, 0, &mut files);
+        files.sort_by_cached_key(|path| path.to_string_lossy().to_lowercase());
+        for path in files {
+            let name = path.file_stem().map(|stem| stem.to_string_lossy().to_lowercase());
+            if name.is_some_and(|name| seen.insert(name)) {
+                found.push(path);
+            }
+        }
+    }
+    found.sort_by_cached_key(|path| path.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()));
+    found
+}
+
+/// The move name of a motion file: its name without the extension.
+pub fn motion_name(path: &Path) -> String {
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().replace('_', " "))
+        .unwrap_or_default()
+}
+
+fn collect_motions(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }
-
         let path = entry.path();
         if path.is_dir() {
             if depth < MAX_SCAN_DEPTH {
-                collect_dancers(&path, depth + 1, files);
+                collect_motions(&path, depth + 1, files);
             }
-        } else if has_extension(&path, &IMAGE_EXTENSIONS) || has_extension(&path, &[MODEL_EXTENSION])
-        {
+        } else if has_extension(&path, &MOTION_EXTENSIONS) {
             files.push(path);
         }
     }
@@ -288,5 +346,28 @@ mod tests {
         assert_eq!(kind_of("FL Chan HD"), Kind::Sheet);
         assert_eq!(kind_of("Seed-san.vrm"), Kind::Model);
         assert_eq!(kind_of("Shouty.VRM"), Kind::Model);
+        assert_eq!(kind_of("Gene.pmx"), Kind::Model);
+        assert_eq!(kind_of("miku_v2.PMD"), Kind::Model);
+    }
+
+    #[test]
+    fn mmd_folders_give_their_model_and_motions_but_not_their_textures() {
+        let root = std::env::temp_dir().join(format!("fossy-dancer-mmd-{}", std::process::id()));
+        let folder = root.join("Gene");
+        std::fs::create_dir_all(folder.join("tex")).unwrap();
+        std::fs::create_dir_all(root.join("motions")).unwrap();
+        std::fs::write(folder.join("Gene.PMX"), "PMX ").unwrap();
+        RgbaImage::new(4, 4).save(folder.join("face.png")).unwrap();
+        RgbaImage::new(4, 4).save(folder.join("tex").join("hair.png")).unwrap();
+        std::fs::write(folder.join("tex").join("wave.vmd"), "").unwrap();
+        std::fs::write(root.join("motions").join("Shuffle_128bpm.vmd"), "").unwrap();
+        std::fs::write(root.join("motions").join("camera.VMD"), "").unwrap();
+
+        let ids: Vec<String> = scan_dirs(&[root.clone()]).into_iter().map(|entry| entry.id).collect();
+        assert_eq!(ids, [BUILTIN_DANCER, "Gene.pmx"]);
+        let names: Vec<String> = motion_files_in(&[root.clone()]).iter().map(|path| motion_name(path)).collect();
+        assert_eq!(names, ["camera", "Shuffle 128bpm", "wave"]);
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

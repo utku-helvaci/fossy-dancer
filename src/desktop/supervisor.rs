@@ -26,6 +26,11 @@ pub fn set_standalone_executable(executable: PathBuf) {
     let _ = STANDALONE_EXECUTABLE.set(executable);
 }
 
+/// Whether the plugin code runs inside the standalone app rather than in a host.
+pub fn standalone() -> bool {
+    STANDALONE_EXECUTABLE.get().is_some()
+}
+
 pub struct DesktopDancer {
     params: Arc<DancerParams>,
     shared: Arc<SharedState>,
@@ -280,9 +285,17 @@ fn helper_executable() -> Result<PathBuf, String> {
         // Inside a VST3 bundle, next to the binary's folder.
         dirs.push(dir.join("..").join("Resources"));
     }
+    // Where the Windows installer puts the app, and where the README suggests putting it.
     #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        dirs.push(PathBuf::from(local).join("Programs").join("Fossy Dancer"));
+    {
+        for variable in ["ProgramW6432", "ProgramFiles"] {
+            if let Some(root) = std::env::var_os(variable) {
+                dirs.push(PathBuf::from(root).join("Fossy Dancer"));
+            }
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("Programs").join("Fossy Dancer"));
+        }
     }
     if let Some(paths) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&paths));

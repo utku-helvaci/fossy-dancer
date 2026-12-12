@@ -18,8 +18,9 @@ use std::sync::Arc;
 
 /// Knobs for looking closer: `FOSSY_SNAPSHOT_MODEL` (part of a file name),
 /// `FOSSY_SNAPSHOT_ROWS` (like `0,4`), `FOSSY_SNAPSHOT_HEIGHT` (cell height in pixels),
-/// `FOSSY_SNAPSHOT_SPRINGS=0`, `FOSSY_SNAPSHOT_DEVICE` (which EGL device, counted from 0) and
-/// `FOSSY_SNAPSHOT_MOOD` (`bright`, `dark` or `tense`).
+/// `FOSSY_SNAPSHOT_SPRINGS=0`, `FOSSY_SNAPSHOT_DEVICE` (which EGL device, counted from 0),
+/// `FOSSY_SNAPSHOT_MOOD` (`bright`, `dark` or `tense`) and `FOSSY_SNAPSHOT_MOTION` (a VMD file:
+/// shows moments spread over it instead of the moves).
 fn knob(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
@@ -29,7 +30,7 @@ const PHASES: [f32; 4] = [0.0, 0.25, 0.5, 0.75];
 #[test]
 #[ignore]
 fn vrm_snapshots() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/vrm");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/vrm-snapshots");
     std::fs::create_dir_all(&out).unwrap();
 
@@ -71,19 +72,33 @@ fn vrm_snapshots() {
         _ => Mood::Neutral,
     };
     let model_filter = knob("FOSSY_SNAPSHOT_MODEL");
+    let motion = knob("FOSSY_SNAPSHOT_MOTION").map(|path| {
+        let motion = super::motion::Motion::load(Path::new(&path)).unwrap_or_else(|err| panic!("{err}"));
+        Arc::<[super::motion::Motion]>::from(vec![motion])
+    });
     let width = (cell_height as f32 * framing().aspect) as u32;
-    let mut models: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().collect();
-    models.sort_by_key(|entry| entry.file_name());
-    for entry in models {
-        let path = entry.path();
-        if path.extension().map_or(true, |ext| ext != "vrm") {
-            continue;
+    let mut models: Vec<std::path::PathBuf> = Vec::new();
+    let mut folders = vec![root.join("vrm"), root.join("mmd")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let extension = path.extension().map(|ext| ext.to_string_lossy().to_lowercase());
+            if path.is_dir() {
+                folders.push(path);
+            } else if matches!(extension.as_deref(), Some("vrm" | "pmx" | "pmd")) {
+                models.push(path);
+            }
         }
+    }
+    models.sort();
+    for path in models {
         if model_filter.as_ref().is_some_and(|filter| !path.to_string_lossy().contains(filter.as_str())) {
             continue;
         }
         let model = Arc::new(Model::load(&path, "snapshot").unwrap());
         let mut renderer = Renderer::new(model.clone());
+        // With a motion: rows of moments spread over it, each played into for a second.
+        let rows_wanted: Vec<usize> = if motion.is_some() { vec![dance::MOTION_ROW; 3] } else { rows_wanted.clone() };
         let rows = rows_wanted.len() as u32;
         let mut sheet = RgbaImage::from_pixel(width * PHASES.len() as u32, cell_height * rows, Rgba([58, 60, 72, 255]));
 
@@ -91,14 +106,28 @@ fn vrm_snapshots() {
             let mut performer = Performer::new(model.clone());
             performer.set_springs(springs);
             performer.set_mood(mood);
-            // Play two rows at 120 BPM and 60 frames per second (a row is a second), taking the
-            // pictures during the second one.
             let mut frames = Vec::new();
-            for step in 0..=120 {
-                let position = step as f32 / 60.0;
-                let frame = performer.update(row, Timing { phase: position.fract(), cycle: position as i64 }, 1.0 / 60.0);
-                if position >= 1.0 && PHASES.iter().any(|&phase| (position - 1.0 - phase).abs() < 1e-4) {
-                    frames.push(frame);
+            if let Some(motion) = &motion {
+                performer.set_motions(motion.clone());
+                // Moments 16 rows (32 beats) apart, one row between pictures.
+                for column in 0..PHASES.len() {
+                    let start = (sheet_row * PHASES.len() + column) as f32 * 16.0;
+                    let mut frame = None;
+                    for step in 0..=60 {
+                        let position = start + step as f32 / 60.0;
+                        frame = Some(performer.update(row, Timing { phase: position.fract(), cycle: position as i64 }, 1.0 / 60.0));
+                    }
+                    frames.push(frame.unwrap());
+                }
+            } else {
+                // Play two rows at 120 BPM and 60 frames per second (a row is a second), taking
+                // the pictures during the second one.
+                for step in 0..=120 {
+                    let position = step as f32 / 60.0;
+                    let frame = performer.update(row, Timing { phase: position.fract(), cycle: position as i64 }, 1.0 / 60.0);
+                    if position >= 1.0 && PHASES.iter().any(|&phase| (position - 1.0 - phase).abs() < 1e-4) {
+                        frames.push(frame);
+                    }
                 }
             }
             for (column, frame) in frames.into_iter().enumerate() {

@@ -105,6 +105,9 @@ pub struct DancerParams {
     pub size: FloatParam,
     #[id = "stopped"]
     pub when_stopped: EnumParam<StoppedMode>,
+    /// Without a playing transport, dance to the beat heard in the audio.
+    #[id = "beat"]
+    pub hear_beat: BoolParam,
 
     #[id = "notes"]
     pub notes_select_moves: BoolParam,
@@ -180,6 +183,7 @@ impl DancerParams {
                 .with_value_to_string(formatters::v2s_f32_percentage(0))
                 .with_string_to_value(formatters::s2v_f32_percentage()),
             when_stopped: EnumParam::new("When stopped", StoppedMode::Idle),
+            hear_beat: BoolParam::new("Hear the beat", true),
 
             notes_select_moves: BoolParam::new("Notes select moves", true),
             follow_harmony: BoolParam::new("Follow harmony", false),
