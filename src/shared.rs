@@ -57,6 +57,12 @@ pub struct SharedState {
     pub active_move: AtomicUsize,
     /// Number of MIDI events received so far. The editor watches it for an activity light.
     pub midi_events: AtomicU32,
+    /// MIDI events received on each channel so far, for the channel lights.
+    pub channel_events: [AtomicU32; 16],
+    /// Whether the dancer listens to the channel of the last MIDI event.
+    pub last_event_heard: AtomicBool,
+    /// Channel of the last note-on, numbered from 0.
+    pub last_note_channel: AtomicU8,
     /// Note number of the last note-on, or -1.
     pub last_note: AtomicI32,
     /// Move names of the selected dancer, used to label the Move parameter for the host. Never
@@ -81,6 +87,9 @@ impl Default for SharedState {
             beat_source: AtomicU8::new(0),
             active_move: AtomicUsize::new(DEFAULT_MOVE),
             midi_events: AtomicU32::new(0),
+            channel_events: std::array::from_fn(|_| AtomicU32::new(0)),
+            last_event_heard: AtomicBool::new(true),
+            last_note_channel: AtomicU8::new(0),
             last_note: AtomicI32::new(-1),
             move_names: RwLock::new(Vec::new()),
             harmony_moves: std::array::from_fn(|_| AtomicUsize::new(0)),

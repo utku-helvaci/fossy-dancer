@@ -4,7 +4,7 @@
 use crate::catalog::{self, display_path, DancerEntry};
 use crate::desktop::supervisor::DesktopDancer;
 use crate::harmony::{Reading, Source};
-use crate::params::{DancerParams, MAX_MOVES};
+use crate::params::{has_midi_channel, DancerParams, ALL_MIDI_CHANNELS, MAX_MOVES};
 use crate::shared::{BeatSource, SharedState};
 use crate::stage::{background_color, text_color, DancerView, ViewSettings};
 use crate::updates;
@@ -40,6 +40,9 @@ struct Stage {
     view: DancerView,
     midi_events_seen: u32,
     midi_light_until: Option<Instant>,
+    /// Like `midi_events_seen` and `midi_light_until`, for each MIDI channel.
+    channel_events_seen: [u32; 16],
+    channel_lit_until: [Option<Instant>; 16],
 }
 
 impl Stage {
@@ -51,6 +54,8 @@ impl Stage {
             view: DancerView::new(),
             midi_events_seen: 0,
             midi_light_until: None,
+            channel_events_seen: [0; 16],
+            channel_lit_until: [None; 16],
         }
     }
 
@@ -195,6 +200,14 @@ impl Stage {
                         ui.label("starting at");
                         ui.add(ParamSlider::for_param(&params.base_note, setter).with_width(60.0));
                     });
+                });
+                self.midi_channels(ui);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Audio channels").on_hover_text(
+                        "The input channels the beat and the chords are heard in. Notes and audio \
+                         pass through on every channel either way.",
+                    );
+                    enum_menu(ui, "audio-channels", &params.audio_channels, setter);
                 });
                 ui.horizontal_wrapped(|ui| {
                     toggle(ui, &params.midi_thru, setter)
@@ -363,20 +376,74 @@ impl Stage {
         }
         let lit = self.midi_light_until.is_some_and(|until| now < until);
 
+        // Dimmed for MIDI on channels the dancer does not listen to.
+        let heard = self.shared.last_event_heard.load(Ordering::Relaxed);
         let (rect, response) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-        let color = if lit {
-            Color32::from_rgb(90, 230, 120)
-        } else {
-            ui.visuals().widgets.inactive.bg_fill
+        let color = match lit {
+            true if heard => LIT_GREEN,
+            true => Color32::from_rgb(105, 125, 110),
+            false => ui.visuals().widgets.inactive.bg_fill,
         };
         ui.painter().circle_filled(rect.center(), 4.5, color);
 
         let last_note = self.shared.last_note.load(Ordering::Relaxed);
-        response.on_hover_text(if last_note >= 0 {
-            format!("MIDI input. Last note: {}", note_name(last_note))
-        } else {
-            String::from("MIDI input")
+        let channel = self.shared.last_note_channel.load(Ordering::Relaxed);
+        let listened = has_midi_channel(self.params.midi_channels.load(Ordering::Relaxed), channel);
+        response.on_hover_text(match last_note {
+            0.. if listened => format!("MIDI input. Last note: {} on channel {}", note_name(last_note), channel + 1),
+            0.. => format!(
+                "MIDI input. Last note: {} on channel {}, which the dancer does not listen to",
+                note_name(last_note),
+                channel + 1
+            ),
+            _ => String::from("MIDI input"),
         });
+    }
+
+    /// The MIDI channels the dancer listens to, as buttons that light up when events come in
+    /// on them.
+    fn midi_channels(&mut self, ui: &mut Ui) {
+        let now = Instant::now();
+        let channels = self.params.midi_channels.load(Ordering::Relaxed);
+        let mut wanted = channels;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("MIDI channels").on_hover_text(
+                "The channels whose notes pick moves, make the dancer dance and give the \
+                 chords. Notes on the others pass through untouched. A channel lights up when \
+                 MIDI comes in on it.",
+            );
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for channel in 0..16u8 {
+                let index = usize::from(channel);
+                let events = self.shared.channel_events[index].load(Ordering::Relaxed);
+                if events != self.channel_events_seen[index] {
+                    self.channel_events_seen[index] = events;
+                    self.channel_lit_until[index] = Some(now + Duration::from_millis(150));
+                }
+                let mut text = RichText::new((channel + 1).to_string()).small();
+                if self.channel_lit_until[index].is_some_and(|until| now < until) {
+                    text = text.color(LIT_GREEN);
+                }
+                let clicked = ui
+                    .selectable_label(has_midi_channel(channels, channel), text)
+                    .on_hover_text(format!(
+                        "Channel {}. Click to listen to it or not, shift-click to listen to it alone.",
+                        channel + 1
+                    ))
+                    .clicked();
+                if clicked {
+                    let alone = ui.input(|input| input.modifiers.shift);
+                    wanted = if alone { 1 << channel } else { wanted ^ (1 << channel) };
+                }
+            }
+            ui.add_space(6.0);
+            if ui.small_button("All").clicked() {
+                wanted = ALL_MIDI_CHANNELS;
+            }
+        });
+        if wanted != channels {
+            self.params.midi_channels.store(wanted, Ordering::Relaxed);
+        }
     }
 
     /// Flashes on every beat the dancer follows, in amber for the host's and in blue for one
@@ -432,6 +499,9 @@ impl Stage {
         );
     }
 }
+
+/// The color of a light that is on.
+const LIT_GREEN: Color32 = Color32::from_rgb(90, 230, 120);
 
 fn toggle(ui: &mut Ui, param: &BoolParam, setter: &ParamSetter) -> egui::Response {
     let mut value = param.value();

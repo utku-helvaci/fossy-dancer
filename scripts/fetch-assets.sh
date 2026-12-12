@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Downloads third-party dancer sprite sheets into assets/dancers/, sample VRM models into
-# assets/vrm/, and sample MikuMikuDance models and motions into assets/mmd/ (where the tests look
-# for them).
+# assets/vrm/, and sample MikuMikuDance models with MMD, VRM and BVH motions into assets/mmd/
+# (where the tests look for them).
 #
 # The artwork belongs to its authors and is fetched for personal use only.
 # assets/ is git-ignored, so none of it ever ends up in this repository.
@@ -111,6 +111,14 @@ echo "A VRM animation (github.com/pixiv/three-vrm)"
 fetch_file motions/three-vrm-test.vrma \
   "https://raw.githubusercontent.com/pixiv/three-vrm/63dd83ce7834b4b8ffaedda71c7d8e5fffa421dd/packages/three-vrm-animation/examples/models/test.vrma" \
   38d0fd12d61e896f1a970b5e358ebb41a96c8d5ee8e284496ea18f0ba1f04e7b
+
+echo "BVH dances from the CMU Graphics Lab Motion Capture Database (mocap.cs.cmu.edu)"
+fetch_file motions/pirouette.bvh \
+  "https://raw.githubusercontent.com/mrdoob/three.js/d04539a76736ff500cae883d6a38b3dd8643c548/examples/models/bvh/pirouette.bvh" \
+  bed46806d1c1e03d5165f9bfecadff0a57409522d5d3096b863484b5aef15eaa
+cmu=https://raw.githubusercontent.com/sfd158/cmu-mocap/09a07f54f3bbb58797325f009282d0b2048a2871/data
+fetch_file motions/cmu_60_01_salsa.bvh "$cmu/060/60_01.bvh" 39bd3f3b0e32b54437c0e45161a437d5719f09cb9105dfe37fb9310004ab497d
+fetch_file motions/cmu_93_08_charleston.bvh "$cmu/093/93_08.bvh" be4f6dceaf98a89ac101b011593aa60e140b6a4452a2e4a8928fd297f3b04fa0
 
 if [[ -n "${FL_STUDIO_DIR:-}" ]]; then
   artwork="$FL_STUDIO_DIR/Plugins/Fruity/Generators/Fruity Dance/Artwork"

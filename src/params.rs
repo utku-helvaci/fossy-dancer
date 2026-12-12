@@ -3,7 +3,7 @@ use crate::shared::{SharedState, DEFAULT_MOVE};
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// Set by the standalone app's `--desktop` option: new instances start out on the desktop.
@@ -19,6 +19,14 @@ pub const MAX_MOVES: usize = 32;
 
 /// Dancer id of the procedurally drawn dancer that ships with the plugin.
 pub const BUILTIN_DANCER: &str = "@builtin";
+
+/// All 16 MIDI channels, one bit each: channel 1 is the lowest bit.
+pub const ALL_MIDI_CHANNELS: u16 = u16::MAX;
+
+/// Whether `channels` (one bit per channel) includes `channel`, numbered from 0.
+pub fn has_midi_channel(channels: u16, channel: u8) -> bool {
+    channels & (1 << (channel & 15)) != 0
+}
 
 #[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Speed {
@@ -58,6 +66,29 @@ pub enum StoppedMode {
     Freeze,
 }
 
+/// The input channels the beat and harmony analysis listens to.
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioChannels {
+    #[name = "Left + right"]
+    Both,
+    #[name = "Left"]
+    Left,
+    #[name = "Right"]
+    Right,
+}
+
+impl AudioChannels {
+    /// The channels of `input` to listen to. A mono input is the same on every side.
+    pub fn pick<C>(self, input: &[C]) -> &[C] {
+        match self {
+            _ if input.len() < 2 => input,
+            AudioChannels::Both => input,
+            AudioChannels::Left => &input[..1],
+            AudioChannels::Right => &input[1..2],
+        }
+    }
+}
+
 #[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Background {
     #[name = "Dark"]
@@ -88,6 +119,10 @@ pub struct DancerParams {
     pub show_controls: Arc<RwLock<bool>>,
     #[persist = "desktop"]
     pub desktop: Arc<RwLock<DesktopSettings>>,
+    /// The MIDI channels whose notes the dancer follows, one bit each (channel 1 is the lowest).
+    /// Notes on the others still pass through.
+    #[persist = "midi-channels"]
+    pub midi_channels: Arc<AtomicU16>,
 
     #[id = "move"]
     pub dance_move: IntParam,
@@ -120,6 +155,9 @@ pub struct DancerParams {
     pub midi_thru: BoolParam,
     #[id = "audio_thru"]
     pub audio_thru: BoolParam,
+    /// The input channels the beat and the harmony are heard in.
+    #[id = "audio_in"]
+    pub audio_channels: EnumParam<AudioChannels>,
 
     #[id = "background"]
     pub background: EnumParam<Background>,
@@ -141,6 +179,7 @@ impl DancerParams {
                 shown: DESKTOP_AT_START.load(Ordering::Relaxed),
                 ..DesktopSettings::default()
             })),
+            midi_channels: Arc::new(AtomicU16::new(ALL_MIDI_CHANNELS)),
 
             dance_move: IntParam::new(
                 "Move",
@@ -192,6 +231,7 @@ impl DancerParams {
                 .with_string_to_value(formatters::s2v_i32_note_formatter()),
             midi_thru: BoolParam::new("MIDI thru", true),
             audio_thru: BoolParam::new("Audio thru", true),
+            audio_channels: EnumParam::new("Audio channels", AudioChannels::Both).non_automatable(),
 
             background: EnumParam::new("Background", Background::Dark).non_automatable(),
             pixel_art: BoolParam::new("Pixel art", false).non_automatable(),
@@ -210,5 +250,23 @@ impl DancerParams {
             .read()
             .map(|id| id.clone())
             .unwrap_or_else(|_| BUILTIN_DANCER.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_midi_channels_are_saved_with_the_project() {
+        let params = DancerParams::new(Arc::new(SharedState::default()));
+        assert_eq!(params.midi_channels.load(Ordering::Relaxed), ALL_MIDI_CHANNELS);
+        params.midi_channels.store(1 << 9, Ordering::Relaxed);
+        let saved = params.serialize_fields();
+
+        let reloaded = DancerParams::new(Arc::new(SharedState::default()));
+        reloaded.deserialize_fields(&saved);
+        assert_eq!(reloaded.midi_channels.load(Ordering::Relaxed), 1 << 9);
+        assert!(has_midi_channel(1 << 9, 9) && !has_midi_channel(1 << 9, 0));
     }
 }

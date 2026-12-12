@@ -4,6 +4,7 @@
 //! loaded into plain data ([`model`]), posed by procedural, beat-synced dances, and drawn with
 //! OpenGL inside egui.
 
+mod bvh;
 mod constraint;
 pub mod dance;
 mod gltf;

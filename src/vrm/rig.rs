@@ -181,7 +181,8 @@ impl Rig {
             }
         }
         if model.rest_pose == RestPose::Mmd {
-            let corrections = t_pose_corrections(|bone| model.humanoid.node(bone).is_some(), &rest_positions);
+            let corrections =
+                t_pose_corrections(|bone| model.humanoid.node(bone).is_some(), &rest_positions, Straighten::Arms);
             for &bone in Bone::ALL {
                 if let Some(rig_bone) = &mut bones[bone.index()] {
                     rig_bone.correction = corrections[bone.index()];
@@ -318,39 +319,82 @@ impl Rig {
     }
 }
 
-/// For each bone, the world rotation that turns it from an A-pose into the T-pose: arms and
-/// hands straight out to the sides and shoulders level. Bones below take on their parent's.
-pub(super) fn t_pose_corrections(has: impl Fn(Bone) -> bool, rest_positions: &[Vec3; BONE_COUNT]) -> [Quat; BONE_COUNT] {
+/// Which bones [`t_pose_corrections`] turns into the T-pose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Straighten {
+    /// Arms, hands and shoulders: MMD models rest in an A-pose, with sloping shoulders.
+    Arms,
+    /// Arms, hands, legs and feet: motion capture skeletons rest in all kinds of poses, legs
+    /// apart among them, but their shoulders slope as the performer's did.
+    Limbs,
+}
+
+/// Where a bone points in the T-pose.
+#[derive(Debug, Clone, Copy)]
+enum Aim {
+    /// Straight out to its side.
+    Out(Side),
+    /// Level, keeping its heading.
+    Level(Side),
+    Down,
+    /// Ahead, keeping its slope.
+    Ahead,
+}
+
+/// For each bone, the world rotation that turns it from its rest into the T-pose: arms and
+/// hands straight out to the sides, and as `straighten` says, shoulders level or legs straight
+/// down with the feet pointing ahead. Bones below take on their parent's.
+pub(super) fn t_pose_corrections(
+    has: impl Fn(Bone) -> bool,
+    rest_positions: &[Vec3; BONE_COUNT],
+    straighten: Straighten,
+) -> [Quat; BONE_COUNT] {
     use Bone::*;
+    let shoulders = straighten == Straighten::Arms;
+    let legs = straighten == Straighten::Limbs;
     let mut corrections = [Quat::IDENTITY; BONE_COUNT];
     for &bone in Bone::ALL {
         let parent = humanoid_parent(bone).map_or(Quat::IDENTITY, |parent| corrections[parent.index()]);
         corrections[bone.index()] = parent;
-        let (child, side, level_only) = match bone {
-            LeftShoulder => (LeftUpperArm, Side::Left, true),
-            RightShoulder => (RightUpperArm, Side::Right, true),
-            LeftUpperArm => (LeftLowerArm, Side::Left, false),
-            RightUpperArm => (RightLowerArm, Side::Right, false),
-            LeftLowerArm => (LeftHand, Side::Left, false),
-            RightLowerArm => (RightHand, Side::Right, false),
-            LeftHand => (LeftMiddleProximal, Side::Left, false),
-            RightHand => (RightMiddleProximal, Side::Right, false),
+        let (child, aim) = match bone {
+            LeftShoulder if shoulders => (LeftUpperArm, Aim::Level(Side::Left)),
+            RightShoulder if shoulders => (RightUpperArm, Aim::Level(Side::Right)),
+            LeftUpperArm => (LeftLowerArm, Aim::Out(Side::Left)),
+            RightUpperArm => (RightLowerArm, Aim::Out(Side::Right)),
+            LeftLowerArm => (LeftHand, Aim::Out(Side::Left)),
+            RightLowerArm => (RightHand, Aim::Out(Side::Right)),
+            LeftHand => (LeftMiddleProximal, Aim::Out(Side::Left)),
+            RightHand => (RightMiddleProximal, Aim::Out(Side::Right)),
+            LeftUpperLeg if legs => (LeftLowerLeg, Aim::Down),
+            RightUpperLeg if legs => (RightLowerLeg, Aim::Down),
+            LeftLowerLeg if legs => (LeftFoot, Aim::Down),
+            RightLowerLeg if legs => (RightFoot, Aim::Down),
+            LeftFoot if legs => (LeftToes, Aim::Ahead),
+            RightFoot if legs => (RightToes, Aim::Ahead),
             _ => continue,
         };
         if !has(bone) || !has(child) {
             continue;
         }
-        let Some(along) = (parent * (rest_positions[child.index()] - rest_positions[bone.index()])).try_normalize()
+        // A foot rests flat on the floor however its leg stands, so straightening the leg does
+        // not tilt it: it only turns to point ahead.
+        let (base, turned_with) = match aim {
+            Aim::Ahead => (Quat::IDENTITY, Quat::IDENTITY),
+            _ => (parent, parent),
+        };
+        let Some(along) = (base * (rest_positions[child.index()] - rest_positions[bone.index()])).try_normalize()
         else {
             continue;
         };
-        let outward = Vec3::X * side.sign();
-        let target = if level_only {
-            Vec3::new(along.x, 0.0, along.z).try_normalize().unwrap_or(outward)
-        } else {
-            outward
+        let target = match aim {
+            Aim::Out(side) => Vec3::X * side.sign(),
+            Aim::Level(side) => Vec3::new(along.x, 0.0, along.z)
+                .try_normalize()
+                .unwrap_or(Vec3::X * side.sign()),
+            Aim::Down => Vec3::NEG_Y,
+            Aim::Ahead => Vec3::new(0.0, along.y, along.x.hypot(along.z)),
         };
-        corrections[bone.index()] = Quat::from_rotation_arc(along, target) * parent;
+        corrections[bone.index()] = Quat::from_rotation_arc(along, target) * turned_with;
     }
     corrections
 }

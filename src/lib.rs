@@ -25,7 +25,7 @@ use beat::BeatTracker;
 use desktop::supervisor::DesktopDancer;
 use harmony::Analyzer;
 pub use params::DancerParams;
-use params::MAX_MOVES;
+use params::{has_midi_channel, ALL_MIDI_CHANNELS, MAX_MOVES};
 use shared::{BeatSource, SharedState, DEFAULT_TEMPO};
 use sysex::RawSysEx;
 
@@ -45,6 +45,8 @@ pub struct FossyDancer {
     beats: BeatTracker,
     /// Whether the beat tracker listened to the last block.
     listening: bool,
+    /// The MIDI channels listened to in the last block.
+    midi_channels: u16,
 }
 
 impl Default for FossyDancer {
@@ -62,6 +64,7 @@ impl Default for FossyDancer {
             harmony_move: None,
             beats: BeatTracker::default(),
             listening: false,
+            midi_channels: ALL_MIDI_CHANNELS,
         }
     }
 }
@@ -148,8 +151,9 @@ impl Plugin for FossyDancer {
         // it always does: its transport is a clock that runs at a fixed tempo, or JACK's, which
         // hardly anyone starts.
         let listening = self.params.hear_beat.value() && (!playing || desktop::supervisor::standalone());
+        let audio_channels = self.params.audio_channels.value();
         let heard = if listening {
-            self.beats.process(buffer.as_slice_immutable())
+            self.beats.process(audio_channels.pick(buffer.as_slice_immutable()))
         } else {
             if self.listening {
                 self.beats.forget();
@@ -170,11 +174,19 @@ impl Plugin for FossyDancer {
         }
 
         let follow_harmony = self.params.follow_harmony.value();
+        let midi_channels = self.params.midi_channels.load(Ordering::Relaxed);
+        if midi_channels != self.midi_channels {
+            // Notes held on a channel no longer listened to would never end.
+            self.shared.all_notes_off();
+            self.harmony.all_notes_off();
+            self.midi_channels = midi_channels;
+        }
         let routing = MidiRouting {
             thru: self.params.midi_thru.value(),
             // While moves follow the harmony, notes are chords to listen to.
             notes_select_moves: self.params.notes_select_moves.value() && !follow_harmony,
             base_note: self.params.base_note.value(),
+            channels: midi_channels,
         };
         while let Some(event) = context.next_event() {
             if let Some(event) = routing.route(event, &self.shared, &mut self.harmony) {
@@ -184,7 +196,7 @@ impl Plugin for FossyDancer {
 
         // Listen before the audio may be muted below.
         let seconds = (buffer.samples() as f64 / self.sample_rate) as f32;
-        self.listen(buffer.as_slice_immutable(), seconds, follow_harmony);
+        self.listen(audio_channels.pick(buffer.as_slice_immutable()), seconds, follow_harmony);
 
         // The buffer already holds the input, so leaving it alone passes the audio through.
         if !self.params.audio_thru.value() {
@@ -258,27 +270,38 @@ struct MidiRouting {
     thru: bool,
     notes_select_moves: bool,
     base_note: i32,
+    /// The channels whose notes count, one bit each.
+    channels: u16,
 }
 
 impl MidiRouting {
     /// Lets note-ons pick the dance move, tells the harmony analysis which notes sound and the
-    /// dancer which are held, and returns the event if it should go to the MIDI output.
-    /// Real-time safe.
+    /// dancer which are held, and returns the event if it should go to the MIDI output. Notes
+    /// on channels not listened to only pass through. Real-time safe.
     fn route<S>(&self, event: NoteEvent<S>, shared: &SharedState, harmony: &mut Analyzer) -> Option<NoteEvent<S>> {
         shared.midi_events.fetch_add(1, Ordering::Relaxed);
+        let channel = event.channel();
+        let heard = channel.map_or(true, |channel| has_midi_channel(self.channels, channel));
+        if let Some(channel) = channel {
+            shared.channel_events[usize::from(channel & 15)].fetch_add(1, Ordering::Relaxed);
+            shared.last_event_heard.store(heard, Ordering::Relaxed);
+        }
 
         match event {
-            NoteEvent::NoteOn { note, velocity, .. } if velocity > 0.0 => {
+            NoteEvent::NoteOn { note, velocity, channel, .. } if velocity > 0.0 => {
                 shared.last_note.store(i32::from(note), Ordering::Relaxed);
-                shared.note(note, true);
-                harmony.note_on(note, velocity);
+                shared.last_note_channel.store(channel & 15, Ordering::Relaxed);
+                if heard {
+                    shared.note(note, true);
+                    harmony.note_on(note, velocity);
 
-                let index = i32::from(note) - self.base_note;
-                if self.notes_select_moves && (0..MAX_MOVES as i32).contains(&index) {
-                    shared.active_move.store(index as usize, Ordering::Relaxed);
+                    let index = i32::from(note) - self.base_note;
+                    if self.notes_select_moves && (0..MAX_MOVES as i32).contains(&index) {
+                        shared.active_move.store(index as usize, Ordering::Relaxed);
+                    }
                 }
             }
-            NoteEvent::NoteOn { note, .. } | NoteEvent::NoteOff { note, .. } | NoteEvent::Choke { note, .. } => {
+            NoteEvent::NoteOn { note, .. } | NoteEvent::NoteOff { note, .. } | NoteEvent::Choke { note, .. } if heard => {
                 shared.note(note, false);
                 harmony.note_off(note);
             }
@@ -334,7 +357,60 @@ mod tests {
         thru: true,
         notes_select_moves: true,
         base_note: 60,
+        channels: ALL_MIDI_CHANNELS,
     };
+
+    #[test]
+    fn notes_on_other_channels_only_pass_through() {
+        let shared = SharedState::default();
+        let mut harmony = Analyzer::default();
+        // Channels 1 and 10 (numbered from 0: 0 and 9); the test notes come on channel 4.
+        let routing = MidiRouting {
+            channels: 1 | 1 << 9,
+            ..ROUTING
+        };
+        let passed = routing.route(note_on(63, 0.8), &shared, &mut harmony);
+        assert!(passed.is_some());
+        assert_eq!(shared.active_move.load(Ordering::Relaxed), shared::DEFAULT_MOVE);
+        assert!(!shared.snapshot().notes_held);
+        assert!(!shared.last_event_heard.load(Ordering::Relaxed));
+        assert_eq!(shared.channel_events[3].load(Ordering::Relaxed), 1);
+        assert_eq!(shared.last_note_channel.load(Ordering::Relaxed), 3);
+
+        // On channel 10 the note counts.
+        let on_ten = NoteEvent::<RawSysEx>::NoteOn {
+            timing: 0,
+            voice_id: None,
+            channel: 9,
+            note: 63,
+            velocity: 0.8,
+        };
+        routing.route(on_ten, &shared, &mut harmony);
+        assert_eq!(shared.active_move.load(Ordering::Relaxed), 3);
+        assert!(shared.snapshot().notes_held);
+        assert!(shared.last_event_heard.load(Ordering::Relaxed));
+
+        // All notes off ends notes whatever its channel.
+        let all_notes_off = NoteEvent::<RawSysEx>::MidiCC {
+            timing: 0,
+            channel: 3,
+            cc: 123,
+            value: 0.0,
+        };
+        routing.route(all_notes_off, &shared, &mut harmony);
+        assert!(!shared.snapshot().notes_held);
+    }
+
+    #[test]
+    fn listens_to_the_chosen_audio_channels() {
+        use params::AudioChannels;
+        let stereo = [[1.0f32; 4], [2.0; 4]];
+        assert_eq!(AudioChannels::Both.pick(&stereo).len(), 2);
+        assert_eq!(AudioChannels::Left.pick(&stereo), &stereo[..1]);
+        assert_eq!(AudioChannels::Right.pick(&stereo), &stereo[1..]);
+        let mono = [[1.0f32; 4]];
+        assert_eq!(AudioChannels::Right.pick(&mono), &mono[..]);
+    }
 
     #[test]
     fn notes_from_the_base_note_up_select_moves() {

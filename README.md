@@ -4,8 +4,8 @@ A character that dances in time with your DAW. It is a plugin for Linux, Windows
 and VST3, plus a standalone app) built with [nih-plug](https://github.com/robbert-vdh/nih-plug). It
 plays sprite sheets in the same format as FL Studio's Fruity Dance, so existing Fruity Dance
 dancers work unchanged, and 3D models: VRM avatars and MikuMikuDance (MMD) models. 3D dancers can
-also dance motions from files, from MMD and VRM animations. The dancer can also leave the plugin
-window and dance right on your desktop.
+also dance motions from files: MMD and VRM animations, and BVH motion capture. The dancer can also
+leave the plugin window and dance right on your desktop.
 
 <p align="center">
   <img src="docs/dancing.gif" width="176" alt="The built-in stick figure dancing: Bounce, Sway, Raise the roof and Kick">
@@ -28,6 +28,8 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
   coming in and dances to them. See [Hearing the beat](#hearing-the-beat).
 - Notes select moves: the base note (C4 by default) plays the first move, the next semitone the
   second move, and so on. The Move parameter can also be automated.
+- Listens to the MIDI channels and the audio channels you choose. See
+  [Choosing what it listens to](#choosing-what-it-listens-to).
 - Or let music theory choose: the dancer finds the key and the chords and gives every chord of
   the key its own move, so the dance follows the chord progression. See
   [Following the harmony](#following-the-harmony).
@@ -42,8 +44,8 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
   window in OBS.
 - 3D dancers: VRM avatars (VRM 0.x and 1.0) and MikuMikuDance models (PMX and PMD), with toon
   shading, hair and clothes that swing, and facial expressions. See [3D models](#3d-models).
-- Imported moves: 3D dancers also dance motions from files, MikuMikuDance's VMD and VRM
-  animations (VRMA), in time with the music. See [Motions](#motions).
+- Imported moves: 3D dancers also dance motions from files, in time with the music:
+  MikuMikuDance's VMD, VRM animations (VRMA) and BVH motion capture. See [Motions](#motions).
 - A desktop dancer: the dancer in a borderless window with a transparent background, on top of
   your other windows. See [Desktop dancer](#desktop-dancer).
 - Tells you when a new version is out. See [Update check](#update-check).
@@ -218,6 +220,20 @@ music has a tempo between 90 and 160 BPM; very fast music may be danced at half 
 Put Fossy Dancer on a track or bus that plays audio, after the instrument if the track has one.
 A MIDI track without an instrument before it has no audio to listen to.
 
+### Choosing what it listens to
+
+By default the dancer follows notes on all 16 MIDI channels and hears the beat and the chords in
+both audio channels. Under **Settings**, **MIDI channels** has a button for each channel: click
+one to stop or start listening to it, shift-click it to listen to that channel alone, and press
+**All** to listen to every channel again. A channel's number lights up when MIDI comes in on it,
+so you can see where your notes arrive. Notes on the other channels still go on to the MIDI
+output, but they don't pick moves, make the dancer dance or count as chords. The MIDI light at
+the top shows them dimmed.
+
+**Audio channels** picks the input the beat and the chords are heard in: left and right
+together, or just one of them, for example when the drums come in on one side. **Audio thru**
+still passes both. The project saves both choices.
+
 ### Standalone
 
 `fossy-dancer` (or `target/bundled/Fossy Dancer`) runs without a DAW. Run `fossy-dancer
@@ -365,7 +381,8 @@ example the model's rules on credit and commercial use.
 ### Motions
 
 3D dancers can also dance motions from files: MikuMikuDance's VMD motions (the kind MMD dance
-videos are made with) and VRM animations (`.vrma`). Put them in a dancer folder, next to the
+videos are made with), VRM animations (`.vrma`) and BVH motion capture (`.bvh`, which most
+animation tools and motion capture libraries export). Put them in a dancer folder, next to the
 models or in a folder of their own, and press **Rescan**. Each one becomes an extra move after
 the built-in ones, named after its file, for every 3D dancer, VRM or MMD. Notes and the Move
 parameter select them like any other move.
@@ -379,10 +396,17 @@ VMD motions are made for MMD's own model, so on other models the hands may not m
 where they did in the original. Leg IK keeps the feet on the floor. Camera motions and motions
 that only move the face are not dances, and are skipped.
 
+BVH files name their joints and pick their axes as they please. Fossy Dancer knows the usual
+skeletons: MotionBuilder and Mixamo, the CMU library's conversions, 3ds Max Biped, Poser and
+Second Life, Xsens, Unreal and the like. It works out which way is up and ahead and the pose the
+skeleton rests in, turns the dance to face you and puts its feet on the floor. A T-pose frame at
+the start, which some conversions add, is left out. Fingers move if the file has them. Skeletons
+that are not human, such as animals, are skipped.
+
 ### What `fetch-assets.sh` downloads
 
-Sprite sheets go to `assets/dancers/`, VRM models to `assets/vrm/`, and MMD models and motions
-to `assets/mmd/`, where the tests look for them.
+Sprite sheets go to `assets/dancers/`, VRM models to `assets/vrm/`, and MMD models and all
+motions to `assets/mmd/`, where the tests look for them.
 
 | Dancer | Source | Rights |
 |---|---|---|
@@ -395,6 +419,8 @@ to `assets/mmd/`, where the tests look for them.
 | Miku Ver.2 (MMD model) | The model that comes with MikuMikuDance, from three.js's r160 examples | By Animasa; Hatsune Miku © Crypton Future Media, [piapro guidelines](https://piapro.net/en_for_creators.html) |
 | WAVEFILE (VMD dance) | From three.js's r160 examples. Motion by hino, song by ラマーズP | Free to modify and redistribute; commercial use needs the author's consent |
 | three-vrm test (VRMA) | Test animation from [pixiv/three-vrm](https://github.com/pixiv/three-vrm), pinned to a commit | © pixiv Inc., MIT |
+| Pirouette (BVH dance) | From three.js's r160 examples, converted from the [CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu/) (subject 5, modern dance) | Free for research and commercial use. CMU asks for this credit: "The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217." |
+| Salsa and Charleston (BVH dances) | The [CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu/), subjects 60 and 93, in Bruce Hahne's BVH conversion, from [sfd158/cmu-mocap](https://github.com/sfd158/cmu-mocap) pinned to a commit | No restrictions on use, from CMU or the converter; CMU asks for the same credit |
 
 If you own FL Studio, `FL_STUDIO_DIR="/path/to/FL Studio" scripts/fetch-assets.sh` also copies
 its stock Fruity Dance sheets.
@@ -413,8 +439,10 @@ in release archives.
   app with a fixed buffer size: `PIPEWIRE_QUANTUM=1024/48000 pw-jack fossy-dancer`.
 - **The dancer does not dance.** It dances while the song plays, to a beat it hears in the
   audio, or while you play notes to it. With the transport stopped and neither coming in, it
-  waits, unless **When stopped** is set to **Keep dancing**. Also check the move menu: **Waiting** is the idle animation of the built-in
-  and 3D dancers, and projects saved with version 0.3.0 or older start on it.
+  waits, unless **When stopped** is set to **Keep dancing**. Notes only count on the
+  **MIDI channels** it listens to: if the MIDI light flashes dimmed, they come in on another
+  channel. Also check the move menu: **Waiting** is the idle animation of the built-in and 3D
+  dancers, and projects saved with version 0.3.0 or older start on it.
 - **Ardour does not list Fossy Dancer after an update.** Ardour leaves out plugins that changed
   since it last scanned them. Open **Window > Plugin Manager** and press **Discover New/Updated**.
 - **The dancer is slightly ahead of the music in REAPER.** REAPER processes FX ahead of playback

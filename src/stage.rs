@@ -575,7 +575,7 @@ fn load_motions() -> (Arc<[Motion]>, Option<String>) {
     }
     let problem = (!failed.is_empty()).then(|| {
         format!(
-            "These motions are no dances, or could not be read: {}. Camera and face-only motions have no moves.",
+            "Could not use these motions: {}. Camera and face-only motions have no moves, and BVH motions need a human skeleton.",
             failed.join(", ")
         )
     });
