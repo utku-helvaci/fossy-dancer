@@ -2,8 +2,8 @@
 ; Program Files, with Start menu shortcuts and an uninstaller. Build it with NSIS 3 (on Linux, the
 ; nsis package) from an unpacked Windows release archive:
 ;
-;   makensis -DVERSION=0.4.0 -DSOURCE=path/to/fossy-dancer-0.4.0-windows-x86_64 \
-;     -DOUTFILE=path/to/fossy-dancer-0.4.0-windows-x86_64-setup.exe packaging/windows/installer.nsi
+;   makensis -DVERSION=0.5.0 -DSOURCE=path/to/fossy-dancer-0.5.0-windows-x86_64 \
+;     -DOUTFILE=path/to/fossy-dancer-0.5.0-windows-x86_64-setup.exe packaging/windows/installer.nsi
 ;
 ; scripts/package.sh windows-installer does that.
 
