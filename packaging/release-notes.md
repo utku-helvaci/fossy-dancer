@@ -1,4 +1,4 @@
-Fossy Dancer is a character that dances in time with your DAW: a CLAP and VST3 plugin plus a standalone app. It plays sprite sheets in the Fruity Dance format and 3D VRM and MMD models, dances imported MMD, VRM and BVH motions, hears the beat in audio, and can dance right on your desktop. Not affiliated with or endorsed by Image-Line.
+Fossy Dancer is a character that dances in time with your DAW: a CLAP and VST3 plugin plus a standalone app. It plays sprite sheets in the Fruity Dance format and 3D VRM and MMD models, dances imported MMD, VRM, BVH and FBX motions, hears the beat in audio, and can dance right on your desktop. Not affiliated with or endorsed by Image-Line.
 
 | System | Download |
 |---|---|
@@ -6,7 +6,7 @@ Fossy Dancer is a character that dances in time with your DAW: a CLAP and VST3 p
 | macOS 11 and later (Apple silicon and Intel) | `fossy-dancer-{version}-macos-universal.zip` |
 | Linux (x86_64, glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36 and later) | `fossy-dancer-{version}-linux-x86_64.tar.gz` |
 
-The only dancer included is the built-in stick figure. The README explains where to put sprite sheets, VRM and MMD models (`.vrm`, `.pmx`, `.pmd`) and motions (`.vmd`, `.vrma`, `.bvh`).
+The only dancer included is the built-in stick figure. The README explains where to put sprite sheets, VRM and MMD models (`.vrm`, `.pmx`, `.pmd`) and motions (`.vmd`, `.vrma`, `.bvh`, `.fbx`).
 
 ### Windows
 

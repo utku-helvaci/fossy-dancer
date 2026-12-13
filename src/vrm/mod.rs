@@ -5,7 +5,9 @@
 //! OpenGL inside egui.
 
 mod bvh;
+mod capture;
 mod constraint;
+mod fbx;
 pub mod dance;
 mod gltf;
 pub mod humanoid;

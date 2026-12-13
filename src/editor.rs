@@ -2,12 +2,13 @@
 //! example while capturing the window in OBS).
 
 use crate::catalog::{self, display_path, DancerEntry};
+use crate::desktop::supervisor::standalone;
 use crate::desktop::supervisor::DesktopDancer;
 use crate::harmony::{Reading, Source};
 use crate::params::{has_midi_channel, DancerParams, ALL_MIDI_CHANNELS, MAX_MOVES};
 use crate::shared::{BeatSource, SharedState};
 use crate::stage::{background_color, text_color, DancerView, ViewSettings};
-use crate::updates;
+use crate::{guide, updates};
 use nih_plug::prelude::*;
 use nih_plug_egui::egui::{self, vec2, Color32, Rect, RichText, Sense, Ui};
 use nih_plug_egui::{create_egui_editor, resizable_window::ResizableWindow, widgets::ParamSlider};
@@ -43,6 +44,8 @@ struct Stage {
     /// Like `midi_events_seen` and `midi_light_until`, for each MIDI channel.
     channel_events_seen: [u32; 16],
     channel_lit_until: [Option<Instant>; 16],
+    /// The step of the guide on show, if it is.
+    guide: Option<usize>,
 }
 
 impl Stage {
@@ -56,6 +59,7 @@ impl Stage {
             midi_light_until: None,
             channel_events_seen: [0; 16],
             channel_lit_until: [None; 16],
+            guide: None,
         }
     }
 
@@ -64,6 +68,9 @@ impl Stage {
         self.view.new_context();
         self.view.rescan();
         updates::start();
+        if self.guide.is_none() && !guide::seen() {
+            self.guide = Some(0);
+        }
     }
 
     fn select(&mut self, entry: DancerEntry) {
@@ -90,7 +97,12 @@ impl Stage {
         self.desktop.sync();
 
         let controls_shown = self.controls_shown();
-        if controls_shown {
+        if let Some(step) = self.guide {
+            egui::Frame::new()
+                .fill(ui.visuals().panel_fill)
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| self.guide(ui, setter, step));
+        } else if controls_shown {
             egui::Frame::new()
                 .fill(ui.visuals().panel_fill)
                 .inner_margin(egui::Margin::same(8))
@@ -101,7 +113,7 @@ impl Stage {
         let response = ui.allocate_rect(stage, Sense::click_and_drag());
         self.draw_stage(ui, stage, &response);
 
-        if !controls_shown {
+        if !controls_shown && self.guide.is_none() {
             let hovered = ui
                 .ctx()
                 .input(|input| input.pointer.hover_pos())
@@ -239,17 +251,24 @@ impl Stage {
                 ui.label(RichText::new(display_path(&catalog::user_dancer_dir())).small().weak());
 
                 ui.separator();
-                let mut check = updates::enabled();
-                if ui
-                    .checkbox(&mut check, "Check for updates")
-                    .on_hover_text(
-                        "Once a day, when this window opens, ask GitHub whether a newer version is \
-                         out. Nothing else is sent.",
-                    )
-                    .changed()
-                {
-                    updates::set_enabled(check);
-                }
+                ui.horizontal(|ui| {
+                    let mut check = updates::enabled();
+                    if ui
+                        .checkbox(&mut check, "Check for updates")
+                        .on_hover_text(
+                            "Once a day, when this window opens, ask GitHub whether a newer version \
+                             is out. Nothing else is sent.",
+                        )
+                        .changed()
+                    {
+                        updates::set_enabled(check);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Guide").on_hover_text("Walk through the first steps again").clicked() {
+                            self.guide = Some(0);
+                        }
+                    });
+                });
             });
 
         if let Some(release) = updates::newer_release() {
@@ -462,11 +481,152 @@ impl Stage {
             _ => Color32::from_rgb(255, 190, 70),
         };
         ui.painter().circle_filled(rect.center(), 4.5, color);
-        response.on_hover_text(match source {
-            BeatSource::Host => format!("Beat: {:.0} BPM, from the host", snapshot.tempo),
-            BeatSource::Heard => format!("Beat: {:.0} BPM, heard in the audio", snapshot.tempo),
+        response.on_hover_text(self.beat_status());
+    }
+
+    /// Where the beat the dancer follows comes from, in a line.
+    fn beat_status(&self) -> String {
+        let tempo = self.shared.snapshot().tempo;
+        match self.shared.beat_source() {
+            BeatSource::Host => format!("Beat: {tempo:.0} BPM, from the host"),
+            BeatSource::Heard => format!("Beat: {tempo:.0} BPM, heard in the audio"),
             BeatSource::None => String::from("Beat: none. The transport is stopped and no steady beat is heard."),
+        }
+    }
+
+    /// The guide: a step at a time, each with the controls it is about, so the dancer below
+    /// shows what they do.
+    fn guide(&mut self, ui: &mut Ui, setter: &ParamSetter, step: usize) {
+        ui.set_min_width(ui.available_width());
+        let params = self.params.clone();
+        let heading = |ui: &mut Ui, text: &str| {
+            ui.label(RichText::new(text).heading().strong());
+            ui.add_space(4.0);
+        };
+        match step {
+            0 => {
+                heading(ui, "Welcome to Fossy Dancer");
+                ui.label(
+                    "A dancer that moves in time with your music. These few steps show you around, \
+                     and the dancer below follows along as you change things.",
+                );
+            }
+            1 => {
+                heading(ui, "Pick a dancer");
+                ui.horizontal(|ui| {
+                    self.dancer_menu(ui);
+                    self.move_menu(ui, setter);
+                });
+                ui.label(
+                    "The stick figure comes built in. To add your own, put sprite sheets (a .png with \
+                     its .txt), VRM and MMD models, and dance motions (.vmd, .vrma, .bvh, .fbx) in the \
+                     dancer folder, then press Rescan.",
+                );
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Open dancer folder").clicked() {
+                        if let Err(err) = catalog::open_folder(&catalog::user_dancer_dir()) {
+                            self.view.set_status(Some(err));
+                        }
+                    }
+                    if ui.button("Rescan").clicked() {
+                        self.view.rescan();
+                    }
+                    let count = self.view.catalog().len().saturating_sub(1);
+                    ui.label(format!("{count} dancer{} found", if count == 1 { "" } else { "s" }));
+                });
+                ui.label(RichText::new(display_path(&catalog::user_dancer_dir())).small().weak());
+            }
+            2 => {
+                heading(ui, "Let it hear the music");
+                ui.label(if standalone() {
+                    "Send music into this app's audio input: on Linux, connect a player's output to \
+                     it in a patchbay such as qpwgraph. The dancer finds the beat and dances along."
+                } else {
+                    "Put Fossy Dancer on a track that plays audio, after its instrument, or on the \
+                     master bus. While the song plays it dances to the song's tempo; while it is \
+                     stopped, to the beat it hears."
+                });
+                ui.horizontal_wrapped(|ui| {
+                    toggle(ui, &params.hear_beat, setter);
+                    ui.label("from");
+                    enum_menu(ui, "guide-audio-channels", &params.audio_channels, setter);
+                });
+                ui.horizontal(|ui| {
+                    self.beat_light(ui);
+                    ui.label(self.beat_status());
+                });
+            }
+            3 => {
+                heading(ui, "Choose the moves");
+                ui.label(
+                    "A note picks a move: C4 plays the first move, C#4 the second, and so on. Or turn \
+                     on Follow harmony to give every chord of the song its own move.",
+                );
+                ui.horizontal_wrapped(|ui| {
+                    toggle(ui, &params.notes_select_moves, setter);
+                    ui.label("starting at");
+                    ui.add(ParamSlider::for_param(&params.base_note, setter).with_width(60.0));
+                    toggle(ui, &params.follow_harmony, setter);
+                });
+                self.midi_channels(ui);
+                ui.horizontal(|ui| {
+                    self.midi_light(ui);
+                    ui.label("Lights up when MIDI comes in");
+                });
+            }
+            4 => {
+                heading(ui, "Dance on your desktop");
+                ui.label(
+                    "The dancer can also leave this window and dance on your desktop, over your \
+                     other windows. Drag it to move it, scroll over it to resize it, and right-click \
+                     it for more.",
+                );
+                self.desktop_controls(ui);
+            }
+            _ => {
+                heading(ui, "You're all set");
+                ui.label(
+                    "Settings holds everything else: speed, size, mirror, background and more. Hide \
+                     the controls to capture just the stage, in OBS for example. The Guide button \
+                     under Settings brings these steps back.",
+                );
+            }
+        }
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let last = step + 1 == GUIDE_STEPS;
+            if !last && ui.small_button("Skip").on_hover_text("Close the guide").clicked() {
+                self.finish_guide();
+            }
+            ui.add_space(6.0);
+            for index in 0..GUIDE_STEPS {
+                let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                let color = if index == step {
+                    ui.visuals().selection.bg_fill
+                } else {
+                    ui.visuals().widgets.inactive.bg_fill
+                };
+                ui.painter().circle_filled(rect.center(), 3.5, color);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if last {
+                    if ui.button("Finish").clicked() {
+                        self.finish_guide();
+                    }
+                } else if ui.button("Next ›").clicked() {
+                    self.guide = Some(step + 1);
+                }
+                if step > 0 && ui.button("‹ Back").clicked() {
+                    self.guide = Some(step - 1);
+                }
+            });
         });
+    }
+
+    fn finish_guide(&mut self) {
+        self.guide = None;
+        guide::set_seen();
     }
 
     fn draw_stage(&mut self, ui: &Ui, rect: Rect, response: &egui::Response) {
@@ -499,6 +659,9 @@ impl Stage {
         );
     }
 }
+
+/// How many steps the guide has.
+const GUIDE_STEPS: usize = 6;
 
 /// The color of a light that is on.
 const LIT_GREEN: Color32 = Color32::from_rgb(90, 230, 120);

@@ -21,6 +21,8 @@ nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tga", "dds"] }
 # Shift-JIS text in MMD models and motions.
 encoding_rs = "0.8"
+# Unpacks the zlib-packed arrays of FBX files.
+miniz_oxide = "0.8"
 # 3D models: math, the glTF/VRM JSON, and OpenGL drawing inside egui. `egui_glow` must stay on the
 # version `nih_plug_egui` uses, or its paint callbacks would not be recognized.
 glam = "0.30"

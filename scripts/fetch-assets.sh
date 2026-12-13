@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Downloads third-party dancer sprite sheets into assets/dancers/, sample VRM models into
-# assets/vrm/, and sample MikuMikuDance models with MMD, VRM and BVH motions into assets/mmd/
-# (where the tests look for them).
+# assets/vrm/, and sample MikuMikuDance models with MMD, VRM, BVH and FBX motions into
+# assets/mmd/ (where the tests look for them).
 #
 # The artwork belongs to its authors and is fetched for personal use only.
 # assets/ is git-ignored, so none of it ever ends up in this repository.
@@ -119,6 +119,11 @@ fetch_file motions/pirouette.bvh \
 cmu=https://raw.githubusercontent.com/sfd158/cmu-mocap/09a07f54f3bbb58797325f009282d0b2048a2871/data
 fetch_file motions/cmu_60_01_salsa.bvh "$cmu/060/60_01.bvh" 39bd3f3b0e32b54437c0e45161a437d5719f09cb9105dfe37fb9310004ab497d
 fetch_file motions/cmu_93_08_charleston.bvh "$cmu/093/93_08.bvh" be4f6dceaf98a89ac101b011593aa60e140b6a4452a2e4a8928fd297f3b04fa0
+
+echo "An FBX dance made with Mixamo (three.js r160 examples)"
+fetch_file motions/samba_dancing.fbx \
+  "https://raw.githubusercontent.com/mrdoob/three.js/d04539a76736ff500cae883d6a38b3dd8643c548/examples/models/fbx/Samba%20Dancing.fbx" \
+  b9003ee562c87bf03051c3a502411b0808d3513f1d74a2011f7530d9f067069f
 
 if [[ -n "${FL_STUDIO_DIR:-}" ]]; then
   artwork="$FL_STUDIO_DIR/Plugins/Fruity/Generators/Fruity Dance/Artwork"

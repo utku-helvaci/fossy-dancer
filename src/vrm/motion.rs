@@ -1,11 +1,11 @@
-//! Dances from motion files: MikuMikuDance's VMD motions, VRM animations and BVH motion
+//! Dances from motion files: MikuMikuDance's VMD motions, VRM animations, and BVH and FBX motion
 //! capture, retargeted onto the humanoid rig so that they play on any 3D dancer, VRM or MMD, in
 //! time with the music.
 //!
 //! A motion is sampled once, at 30 frames per second, into poses in the rig's normalized frame
 //! (rotations relative to the T-pose). VMD rotations are relative to an MMD model's A-pose, so
 //! the arms are turned out of it as the rig does for MMD models. Legs on IK become foot targets,
-//! in leg lengths, so that they fit dancers of any size. VRM animations and BVH motions are
+//! in leg lengths, so that they fit dancers of any size. VRM animations and motion capture are
 //! sampled in their own modules. The motion's tempo comes from its file name
 //! (`dance_128bpm.vmd`) or from how its movement repeats.
 
@@ -72,7 +72,7 @@ pub struct Motion {
 }
 
 impl Motion {
-    /// Reads a motion file: MMD's VMD, a VRM animation (VRMA) or a BVH motion.
+    /// Reads a motion file: MMD's VMD, a VRM animation (VRMA), or BVH or FBX motion capture.
     pub fn load(path: &Path) -> Result<Motion, String> {
         let size = std::fs::metadata(path)
             .map_err(|err| format!("Could not read {}: {err}", path.display()))?
@@ -91,6 +91,7 @@ impl Motion {
         let motion = match extension.as_deref() {
             Some("vrma") => super::vrma::frames(&bytes).map(|frames| Motion::from_frames(name, frames)),
             Some("bvh") => super::bvh::frames(&bytes).map(|frames| Motion::from_frames(name, frames)),
+            Some("fbx") => super::fbx::frames(&bytes).map(|frames| Motion::from_frames(name, frames)),
             _ => Vmd::parse(&bytes).and_then(|vmd| Motion::from_vmd(&vmd, name)),
         };
         motion.map_err(|err| format!("Could not load {}: {err}", path.display()))

@@ -1084,6 +1084,7 @@ dependencies = [
  "glutin-winit",
  "image",
  "libc",
+ "miniz_oxide 0.8.9",
  "nih_plug",
  "nih_plug_egui",
  "raw-window-handle 0.6.2",

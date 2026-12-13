@@ -4,8 +4,8 @@ A character that dances in time with your DAW. It is a plugin for Linux, Windows
 and VST3, plus a standalone app) built with [nih-plug](https://github.com/robbert-vdh/nih-plug). It
 plays sprite sheets in the same format as FL Studio's Fruity Dance, so existing Fruity Dance
 dancers work unchanged, and 3D models: VRM avatars and MikuMikuDance (MMD) models. 3D dancers can
-also dance motions from files: MMD and VRM animations, and BVH motion capture. The dancer can also
-leave the plugin window and dance right on your desktop.
+also dance motions from files: MMD and VRM animations, and BVH and FBX motion capture. The dancer
+can also leave the plugin window and dance right on your desktop.
 
 <p align="center">
   <img src="docs/dancing.gif" width="176" alt="The built-in stick figure dancing: Bounce, Sway, Raise the roof and Kick">
@@ -45,9 +45,12 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
 - 3D dancers: VRM avatars (VRM 0.x and 1.0) and MikuMikuDance models (PMX and PMD), with toon
   shading, hair and clothes that swing, and facial expressions. See [3D models](#3d-models).
 - Imported moves: 3D dancers also dance motions from files, in time with the music:
-  MikuMikuDance's VMD, VRM animations (VRMA) and BVH motion capture. See [Motions](#motions).
+  MikuMikuDance's VMD, VRM animations (VRMA), and BVH and FBX motion capture, Mixamo's
+  included. See [Motions](#motions).
 - A desktop dancer: the dancer in a borderless window with a transparent background, on top of
   your other windows. See [Desktop dancer](#desktop-dancer).
+- A short guide shows you around the first time the window opens, and the Windows installer
+  walks you through installing.
 - Tells you when a new version is out. See [Update check](#update-check).
 
 ## Installing
@@ -61,11 +64,12 @@ in `~/.clap` and `~/.vst3` and the standalone app in `~/.local/bin/fossy-dancer`
 `install.sh --uninstall` removes them again. On Arch you can build a package instead; see
 [Arch Linux package](#arch-linux-package).
 
-**Windows** (10 and 11, 64-bit): run `fossy-dancer-<version>-windows-x86_64-setup.exe`. It
-installs the VST3 plugin to `C:\Program Files\Common Files\VST3\`, the CLAP plugin to
-`C:\Program Files\Common Files\CLAP\` and the app to `C:\Program Files\Fossy Dancer\`, with
-Start menu shortcuts, and it adds an uninstaller to Windows' list of apps. Or, without the
-installer, unpack `fossy-dancer-<version>-windows-x86_64.zip`, then:
+**Windows** (10 and 11, 64-bit): run `fossy-dancer-<version>-windows-x86_64-setup.exe` and follow
+its steps. It installs the VST3 plugin to `C:\Program Files\Common Files\VST3\`, the CLAP plugin
+to `C:\Program Files\Common Files\CLAP\` and the app to `C:\Program Files\Fossy Dancer\`, with
+Start menu shortcuts, and it adds an uninstaller to Windows' list of apps. Its last pages say how
+to find the plugin in your DAW and where dancers go, and it can start the app for you. Or, without
+the installer, unpack `fossy-dancer-<version>-windows-x86_64.zip`, then:
 
 1. Copy the `Fossy Dancer.vst3` folder to `C:\Program Files\Common Files\VST3\`.
 2. Copy `Fossy Dancer.clap` to `C:\Program Files\Common Files\CLAP\`.
@@ -185,13 +189,18 @@ Tests that need the models from `scripts/fetch-assets.sh` skip them when they ar
 every move of every model in `assets/vrm/` and `assets/mmd/`, run
 `cargo test --release --lib vrm_snapshots -- --ignored`, which writes one picture per model to
 `target/vrm-snapshots/`. With `FOSSY_SNAPSHOT_MOTION=path/to/dance.vmd` it shows moments of that
-motion instead. It renders without a window, so it needs a GPU driver with EGL.
+motion instead. It renders without a window, so it needs a GPU driver with EGL. To check an FBX
+motion against the BVH it was made from (by Blender, say), run
+`FOSSY_BVH=dance.bvh FOSSY_FBX=dance.fbx cargo test --lib matches_a_bvh_file -- --ignored --nocapture`.
 
 ## Using it
 
 <p align="center">
   <img src="docs/plugin-window.png" width="440" alt="The plugin window with its settings open and Follow harmony on, and the built-in dancer raising the roof">
 </p>
+
+The first time the window opens, a short guide walks you through the steps below, with the
+controls for each; **Guide** under **Settings** brings it back.
 
 1. Add Fossy Dancer to a track and open its window. To pick moves with notes, use a track that
    receives MIDI, or route MIDI to it.
@@ -381,8 +390,9 @@ example the model's rules on credit and commercial use.
 ### Motions
 
 3D dancers can also dance motions from files: MikuMikuDance's VMD motions (the kind MMD dance
-videos are made with), VRM animations (`.vrma`) and BVH motion capture (`.bvh`, which most
-animation tools and motion capture libraries export). Put them in a dancer folder, next to the
+videos are made with), VRM animations (`.vrma`), and motion capture in BVH (`.bvh`) and FBX
+(`.fbx`), which most animation tools, Mixamo and motion capture libraries export. Put them in a
+dancer folder, next to the
 models or in a folder of their own, and press **Rescan**. Each one becomes an extra move after
 the built-in ones, named after its file, for every 3D dancer, VRM or MMD. Notes and the Move
 parameter select them like any other move.
@@ -403,6 +413,12 @@ skeleton rests in, turns the dance to face you and puts its feet on the floor. A
 the start, which some conversions add, is left out. Fingers move if the file has them. Skeletons
 that are not human, such as animals, are skipped.
 
+FBX files work the same way, binary or text, from FBX 2011 (version 7) on. An FBX file may hold a
+whole character; only its skeleton's animation is used, the first one that moves. The skeleton
+rests where its skin was bound to it. A file without a skin keeps only the pose it was saved in,
+so export motions from Blender and similar tools with the timeline on the rest pose or a T-pose:
+otherwise the head and feet stay turned the way that pose turns them.
+
 ### What `fetch-assets.sh` downloads
 
 Sprite sheets go to `assets/dancers/`, VRM models to `assets/vrm/`, and MMD models and all
@@ -420,6 +436,7 @@ motions to `assets/mmd/`, where the tests look for them.
 | WAVEFILE (VMD dance) | From three.js's r160 examples. Motion by hino, song by ラマーズP | Free to modify and redistribute; commercial use needs the author's consent |
 | three-vrm test (VRMA) | Test animation from [pixiv/three-vrm](https://github.com/pixiv/three-vrm), pinned to a commit | © pixiv Inc., MIT |
 | Pirouette (BVH dance) | From three.js's r160 examples, converted from the [CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu/) (subject 5, modern dance) | Free for research and commercial use. CMU asks for this credit: "The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217." |
+| Samba Dancing (FBX dance) | From three.js's r160 examples, a character and dance made with [Mixamo](https://www.mixamo.com/) | © Adobe. Mixamo's terms allow using it in your own projects, not passing the file on |
 | Salsa and Charleston (BVH dances) | The [CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu/), subjects 60 and 93, in Bruce Hahne's BVH conversion, from [sfd158/cmu-mocap](https://github.com/sfd158/cmu-mocap) pinned to a commit | No restrictions on use, from CMU or the converter; CMU asks for the same credit |
 
 If you own FL Studio, `FL_STUDIO_DIR="/path/to/FL Studio" scripts/fetch-assets.sh` also copies

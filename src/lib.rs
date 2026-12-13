@@ -12,6 +12,7 @@ mod catalog;
 mod dancer;
 mod desktop;
 mod editor;
+mod guide;
 mod harmony;
 mod params;
 mod sheet;

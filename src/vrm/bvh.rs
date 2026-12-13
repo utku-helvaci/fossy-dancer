@@ -1,43 +1,27 @@
 //! BVH motions (Biovision Hierarchy), the motion capture format most animation tools read and
-//! write, sampled into the frames of a [`super::motion::Motion`]. Written from the publicly
-//! documented file layout.
+//! write, read for [`super::capture`], which retargets them. Written from the publicly documented
+//! file layout.
 //!
-//! A BVH file names its joints as it likes, has no fixed axes, and rests in whatever pose its
-//! skeleton was built in: its rotations are relative to the pose its joint offsets draw. So the
-//! humanoid bones are found by the joint names the common conventions use (MotionBuilder and
-//! Mixamo, the CMU conversions, 3ds Max Biped, Poser and Second Life, Xsens, Unreal and more);
-//! the up, left and forward axes by where those joints rest; and the turns from the rest pose
-//! into the T-pose by where the arms and legs point. Each bone's normalized rotation is then its
-//! world rotation, turned out of the rest pose.
-//!
-//! Motion capture is not made to loop or to face an audience, so the motion is turned to face
-//! the front on average, its feet are put on the floor, and a leading T-pose frame (which some
-//! conversions add for retargeting) is left out.
+//! A BVH skeleton rests with every joint unturned, in the pose its joint offsets draw. A joint's
+//! position channels stand for its offset, and its rotation channels apply in the order they are
+//! listed.
 
-use super::dance::Face;
-use super::humanoid::{Bone, BONE_COUNT};
+use super::capture::{self, Capture, MAX_SECONDS};
 use super::motion::Frame;
-use super::rig::{humanoid_parent, t_pose_corrections, Side, Straighten};
-use super::vmd::FPS;
-use glam::{Mat3, Quat, Vec3};
+use glam::{Quat, Vec3};
 use std::ops::RangeInclusive;
 
-/// Motions longer than this are cut, in seconds.
-const MAX_SECONDS: f64 = 600.0;
 /// Limits on what a file may declare, against broken files.
 const MAX_JOINTS: usize = 1024;
 const MAX_CHANNELS_PER_JOINT: usize = 16;
 /// Frame times outside this range, in seconds, are taken to be 1/30 s.
 const FRAME_TIMES: RangeInclusive<f64> = 0.0005..=1.0;
-/// The share of frames whose feet are lower than the floor: a little, for noise.
-const FLOOR_PERCENTILE: f32 = 0.1;
 const AXES: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
 
 /// Samples a BVH motion into motion frames.
 pub(super) fn frames(bytes: &[u8]) -> Result<Vec<Frame>, String> {
     let text = String::from_utf8_lossy(bytes);
-    let bvh = Bvh::parse(&text)?;
-    Ok(Retarget::new(&bvh)?.frames())
+    capture::frames(&Bvh::parse(&text)?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,34 +238,8 @@ impl Bvh {
         })
     }
 
-    fn frame_count(&self) -> usize {
-        self.values.len() / self.width
-    }
-
     fn frame(&self, index: usize) -> &[f32] {
         &self.values[index * self.width..(index + 1) * self.width]
-    }
-
-    /// Where each joint rests.
-    fn rest_positions(&self) -> Vec<Vec3> {
-        let mut positions: Vec<Vec3> = Vec::with_capacity(self.joints.len());
-        for joint in &self.joints {
-            let parent = joint.parent.map_or(Vec3::ZERO, |parent| positions[parent]);
-            positions.push(parent + joint.offset);
-        }
-        positions
-    }
-
-    /// Whether `joint` lies below `ancestor`.
-    fn is_below(&self, joint: usize, ancestor: usize) -> bool {
-        let mut at = self.joints[joint].parent;
-        while let Some(parent) = at {
-            if parent == ancestor {
-                return true;
-            }
-            at = self.joints[parent].parent;
-        }
-        false
     }
 }
 
@@ -297,484 +255,44 @@ fn vec3(text: &str) -> Result<Vec3, String> {
     Ok(Vec3::new(next()?, next()?, next()?))
 }
 
-/// Words that name a rig rather than a bone, like Biped's `Bip01` and Mixamo's `mixamorig`,
-/// or a bone's kind, like VRoid's `J` (joint) and `C` (center).
-const PREFIXES: [&str; 9] = ["mixamorig", "bip", "j", "jnt", "jt", "def", "bn", "c", "m"];
-
-/// A joint's name read for the bone it is: its side, and the rest in lowercase words, with
-/// what says nothing about the bone left out. `Bip01 L Thigh` is the left `thigh`,
-/// `mixamorig:LeftForeArm` the left `fore arm`, `spine_01` is `spine 1`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Name {
-    side: Option<Side>,
-    words: Vec<String>,
-}
-
-impl Name {
-    fn read(name: &str) -> Name {
-        // Namespaces, like `mixamorig:` or `Armature|`.
-        let name = name.rsplit([':', '|']).next().unwrap_or(name);
-        let mut words: Vec<String> = Vec::new();
-        let mut after_prefix = false;
-        for word in split_words(name) {
-            let digits = word.bytes().all(|byte| byte.is_ascii_digit());
-            if PREFIXES.contains(&word.as_str()) || (digits && after_prefix) {
-                after_prefix = true;
-                continue;
-            }
-            after_prefix = false;
-            if digits {
-                let trimmed = word.trim_start_matches('0');
-                words.push(String::from(if trimmed.is_empty() { "0" } else { trimmed }));
-                continue;
-            }
-            // `leftarm`, written without a break.
-            match ["left", "right"].into_iter().find(|side| word.len() > side.len() && word.starts_with(side)) {
-                Some(side) => {
-                    words.push(side.to_owned());
-                    words.push(word[side.len()..].to_owned());
-                }
-                None => words.push(word),
-            }
-        }
-        let Some(at) = words.iter().position(|word| matches!(word.as_str(), "left" | "l" | "right" | "r")) else {
-            return Name { side: None, words };
-        };
-        let side = if words[at].starts_with('l') { Side::Left } else { Side::Right };
-        // A side at the end follows the bone's name (`upperarm_l`); anywhere else it leads it,
-        // after whatever names the rig (`Skeleton_LeftArm`).
-        let words = if at + 1 == words.len() {
-            words[..at].to_vec()
-        } else {
-            words[at + 1..].to_vec()
-        };
-        Name {
-            side: Some(side),
-            words,
-        }
+impl Capture for Bvh {
+    fn joint_count(&self) -> usize {
+        self.joints.len()
     }
 
-    /// The words run together, like `upleg`.
-    fn base(&self) -> String {
-        self.words.concat()
+    fn name(&self, joint: usize) -> &str {
+        &self.joints[joint].name
     }
 
-    /// The last word that is not a number.
-    fn last_word(&self) -> Option<&str> {
-        self.words
-            .iter()
-            .rev()
-            .find(|word| !word.bytes().all(|byte| byte.is_ascii_digit()))
-            .map(String::as_str)
+    fn parent(&self, joint: usize) -> Option<usize> {
+        self.joints[joint].parent
     }
 
-    fn is_hips(&self) -> bool {
-        self.side.is_none() && matches!(self.last_word(), Some("hips" | "hip" | "pelvis"))
+    fn end(&self, joint: usize) -> Option<Vec3> {
+        self.joints[joint].end
     }
 
-    fn is_neck(&self) -> bool {
-        self.side.is_none() && self.words.iter().any(|word| word == "neck")
+    fn rest(&self) -> Vec<(Quat, Vec3)> {
+        let mut rest: Vec<(Quat, Vec3)> = Vec::with_capacity(self.joints.len());
+        for joint in &self.joints {
+            let parent = joint.parent.map_or(Vec3::ZERO, |parent| rest[parent].1);
+            rest.push((Quat::IDENTITY, parent + joint.offset));
+        }
+        rest
     }
 
-    fn is_head(&self) -> bool {
-        self.side.is_none() && self.last_word() == Some("head")
+    fn frame_count(&self) -> usize {
+        self.values.len() / self.width
     }
 
-    /// The finger bone this is, for names like `LeftHandIndex1`, `lMid2` or `thumb_01_r`.
-    fn finger(&self, base: &str) -> Option<Bone> {
-        use Bone::*;
-        let segment: usize = self.words.last()?.parse().ok().filter(|segment| (1..=3).contains(segment))?;
-        let finger = match ["thumb", "index", "middle", "ring", "pinky", "little", "mid"]
-            .iter()
-            .position(|finger| base.contains(finger))?
-        {
-            0 => 0,
-            1 => 1,
-            2 | 6 => 2,
-            3 => 3,
-            _ => 4,
-        };
-        let bones = match self.side? {
-            Side::Left => [
-                [LeftThumbMetacarpal, LeftThumbProximal, LeftThumbDistal],
-                [LeftIndexProximal, LeftIndexIntermediate, LeftIndexDistal],
-                [LeftMiddleProximal, LeftMiddleIntermediate, LeftMiddleDistal],
-                [LeftRingProximal, LeftRingIntermediate, LeftRingDistal],
-                [LeftLittleProximal, LeftLittleIntermediate, LeftLittleDistal],
-            ],
-            Side::Right => [
-                [RightThumbMetacarpal, RightThumbProximal, RightThumbDistal],
-                [RightIndexProximal, RightIndexIntermediate, RightIndexDistal],
-                [RightMiddleProximal, RightMiddleIntermediate, RightMiddleDistal],
-                [RightRingProximal, RightRingIntermediate, RightRingDistal],
-                [RightLittleProximal, RightLittleIntermediate, RightLittleDistal],
-            ],
-        };
-        Some(bones[finger][segment - 1])
-    }
-}
-
-/// Splits a name into lowercase words at separators, at changes of case (`LeftUpLeg`,
-/// `LHipJoint`) and between letters and digits (`Spine1`).
-fn split_words(name: &str) -> Vec<String> {
-    let chars: Vec<char> = name.chars().collect();
-    let mut words = Vec::new();
-    let mut word = String::new();
-    for (index, &char) in chars.iter().enumerate() {
-        if !char.is_alphanumeric() {
-            if !word.is_empty() {
-                words.push(std::mem::take(&mut word));
-            }
-            continue;
-        }
-        if let Some(&before) = index.checked_sub(1).and_then(|before| chars.get(before)) {
-            let after = chars.get(index + 1).copied();
-            let boundary = (before.is_lowercase() && char.is_uppercase())
-                || (before.is_uppercase() && char.is_uppercase() && after.is_some_and(char::is_lowercase))
-                || (before.is_alphanumeric() && before.is_ascii_digit() != char.is_ascii_digit());
-            if boundary && !word.is_empty() {
-                words.push(std::mem::take(&mut word));
-            }
-        }
-        word.extend(char.to_lowercase());
-    }
-    if !word.is_empty() {
-        words.push(word);
-    }
-    words
-}
-
-/// The names each limb bone goes by, the most telling first, with its bone on each side.
-/// `shoulder` is the upper arm only in skeletons that also have a collar bone.
-const LIMBS: [([Bone; 2], &[&str]); 8] = [
-    ([Bone::LeftShoulder, Bone::RightShoulder], &["clavicle", "collar", "shoulder"]),
-    ([Bone::LeftUpperArm, Bone::RightUpperArm], &["upperarm", "uparm", "arm", "shldr", "shoulder"]),
-    ([Bone::LeftLowerArm, Bone::RightLowerArm], &["forearm", "lowerarm", "loarm", "elbow"]),
-    ([Bone::LeftHand, Bone::RightHand], &["hand", "wrist"]),
-    ([Bone::LeftUpperLeg, Bone::RightUpperLeg], &["upleg", "upperleg", "thigh", "hip"]),
-    ([Bone::LeftLowerLeg, Bone::RightLowerLeg], &["leg", "lowerleg", "loleg", "calf", "shin", "knee"]),
-    ([Bone::LeftFoot, Bone::RightFoot], &["foot", "ankle"]),
-    ([Bone::LeftToes, Bone::RightToes], &["toebase", "toe", "toes", "ball", "toe0"]),
-];
-
-/// Where the humanoid bones are in a BVH skeleton.
-#[derive(Debug, Clone)]
-struct Skeleton {
-    /// The joint of each humanoid bone.
-    joints: [Option<usize>; BONE_COUNT],
-    /// The joint whose rotation turns each bone: the last joint before the next bone along its
-    /// chain, which folds in joints between them, like a second neck joint.
-    turns: [Option<usize>; BONE_COUNT],
-}
-
-impl Skeleton {
-    fn find(bvh: &Bvh) -> Result<Skeleton, String> {
-        use Bone::*;
-        let joints = &bvh.joints;
-        let names: Vec<Name> = joints.iter().map(|joint| Name::read(&joint.name)).collect();
-        let bases: Vec<String> = names.iter().map(Name::base).collect();
-        let mut depth: Vec<usize> = Vec::with_capacity(joints.len());
-        for joint in joints {
-            depth.push(joint.parent.map_or(0, |parent| depth[parent] + 1));
-        }
-        let shallowest = |found: &mut dyn Iterator<Item = usize>| found.min_by_key(|&joint| depth[joint]);
-        let mut map = [None; BONE_COUNT];
-
-        // The hips by name, or else the root; the neck and head above them.
-        let hips = shallowest(&mut (0..joints.len()).filter(|&joint| names[joint].is_hips())).unwrap_or(0);
-        map[Hips.index()] = Some(hips);
-        let neck = shallowest(&mut (0..joints.len()).filter(|&joint| names[joint].is_neck() && bvh.is_below(joint, hips)));
-        let head = shallowest(&mut (0..joints.len()).filter(|&joint| {
-            names[joint].is_head() && bvh.is_below(joint, neck.unwrap_or(hips))
-        }));
-        map[Neck.index()] = neck;
-        map[Head.index()] = head;
-
-        // The spine is what lies between the hips and the neck (or the head).
-        if let Some(top) = neck.or(head) {
-            let mut chain = Vec::new();
-            let mut at = joints[top].parent;
-            while let Some(joint) = at.filter(|&joint| joint != hips) {
-                chain.push(joint);
-                at = joints[joint].parent;
-            }
-            chain.reverse();
-            map[Spine.index()] = chain.first().copied();
-            map[Chest.index()] = chain.get(1).copied();
-            if chain.len() >= 3 {
-                map[UpperChest.index()] = chain.last().copied();
-            }
-        }
-
-        for (index, side) in [Side::Left, Side::Right].into_iter().enumerate() {
-            let mut used = Vec::new();
-            for (bones, aliases) in &LIMBS {
-                let found = aliases.iter().find_map(|alias| {
-                    shallowest(&mut (0..joints.len()).filter(|&joint| {
-                        names[joint].side == Some(side)
-                            && bases[joint] == *alias
-                            && !used.contains(&joint)
-                            && bvh.is_below(joint, hips)
-                    }))
-                });
-                if let Some(joint) = found {
-                    map[bones[index].index()] = Some(joint);
-                    used.push(joint);
-                }
-            }
-
-            let mut fingers: Vec<(Bone, usize)> = Vec::new();
-            for joint in 0..joints.len() {
-                if names[joint].side != Some(side) {
-                    continue;
-                }
-                if let Some(bone) = names[joint].finger(&bases[joint]) {
-                    match fingers.iter_mut().find(|(known, _)| *known == bone) {
-                        Some(found) if depth[joint] < depth[found.1] => found.1 = joint,
-                        Some(_) => {}
-                        None => fingers.push((bone, joint)),
-                    }
-                }
-            }
-            // A lone finger stands in for the whole hand, as in the CMU skeleton, which
-            // captured none.
-            let kinds = |bone: Bone| (bone.index() - LeftThumbMetacarpal.index()) % 15 / 3;
-            let mut distinct: Vec<usize> = fingers.iter().map(|&(bone, _)| kinds(bone)).collect();
-            distinct.sort_unstable();
-            distinct.dedup();
-            if distinct.len() >= 2 {
-                for (bone, joint) in fingers {
-                    map[bone.index()] = Some(joint);
-                }
-            }
-        }
-
-        // Each bone must lie below the bone it hangs from.
-        for &bone in Bone::ALL {
-            let Some(joint) = map[bone.index()] else {
-                continue;
-            };
-            let mut parent = humanoid_parent(bone);
-            while let Some(above) = parent.filter(|above| map[above.index()].is_none()) {
-                parent = humanoid_parent(above);
-            }
-            if let Some(above) = parent.and_then(|above| map[above.index()]) {
-                if !bvh.is_below(joint, above) {
-                    map[bone.index()] = None;
-                }
-            }
-        }
-
-        let has = |bone: Bone| map[bone.index()].is_some();
-        let legs = [LeftUpperLeg, LeftLowerLeg, RightUpperLeg, RightLowerLeg].into_iter().all(has);
-        let arms = [LeftUpperArm, LeftLowerArm, RightUpperArm, RightLowerArm].into_iter().all(has);
-        if !legs && !arms {
-            return Err(String::from("its joints are not named like those of a human skeleton"));
-        }
-
-        let mut turns = map;
-        for &bone in Bone::ALL {
-            let Some(joint) = map[bone.index()] else {
-                continue;
-            };
-            let next = chain_after(bone).into_iter().find_map(|next| map[next.index()]);
-            if let Some(last) = next.and_then(|next| joints[next].parent) {
-                if bvh.is_below(last, joint) {
-                    turns[bone.index()] = Some(last);
-                }
-            }
-        }
-        Ok(Skeleton { joints: map, turns })
-    }
-}
-
-/// The bones that continue `bone`'s chain, nearest first.
-fn chain_after(bone: Bone) -> Vec<Bone> {
-    const SPINE: [Bone; 5] = [Bone::Spine, Bone::Chest, Bone::UpperChest, Bone::Neck, Bone::Head];
-    if let Some(at) = SPINE.iter().position(|&spine| spine == bone) {
-        return SPINE[at + 1..].to_vec();
-    }
-    // Limbs and fingers: the bone's only child, its only child, and so on.
-    let mut after = Vec::new();
-    let mut at = bone;
-    loop {
-        let mut children = Bone::ALL.iter().filter(|&&child| humanoid_parent(child) == Some(at));
-        match (children.next(), children.next()) {
-            (Some(&child), None) => {
-                after.push(child);
-                at = child;
-            }
-            _ => return after,
-        }
-    }
-}
-
-/// The axis `vector` points along most, or `None` for no vector.
-fn main_axis(vector: Vec3) -> Option<Vec3> {
-    let size = vector.abs();
-    if size.max_element() < 1e-6 {
-        return None;
-    }
-    Some(if size.x >= size.y && size.x >= size.z {
-        Vec3::X * vector.x.signum()
-    } else if size.y >= size.z {
-        Vec3::Y * vector.y.signum()
-    } else {
-        Vec3::Z * vector.z.signum()
-    })
-}
-
-/// One moment of the motion, before it is turned to face the front.
-#[derive(Debug, Clone)]
-struct Sample {
-    /// Each bone's world rotation relative to the T-pose.
-    normalized: [Quat; BONE_COUNT],
-    /// Where the hips are, in the normalized frame but the file's units.
-    hips: Vec3,
-    /// How high the lowest point of the feet is.
-    floor: f32,
-}
-
-impl Sample {
-    fn blend(&self, other: &Sample, t: f32) -> Sample {
-        Sample {
-            normalized: std::array::from_fn(|index| self.normalized[index].slerp(other.normalized[index], t)),
-            hips: self.hips.lerp(other.hips, t),
-            floor: self.floor + (other.floor - self.floor) * t,
-        }
-    }
-}
-
-/// How a BVH motion maps onto the humanoid rig.
-struct Retarget<'a> {
-    bvh: &'a Bvh,
-    skeleton: Skeleton,
-    /// Turns the file's axes into the normalized frame's.
-    basis: Mat3,
-    /// Each bone's turn from the rest pose into the T-pose, as a world rotation.
-    corrections: [Quat; BONE_COUNT],
-    /// The rest position of the hips, normalized frame.
-    rest_hips: Vec3,
-    leg_length: f32,
-    /// How high the hips are above the floor in the T-pose, if the skeleton has legs.
-    standing_height: Option<f32>,
-    /// The points of the feet that may touch the floor: a joint, and an offset from it.
-    feet: Vec<(usize, Vec3)>,
-}
-
-impl<'a> Retarget<'a> {
-    fn new(bvh: &'a Bvh) -> Result<Self, String> {
-        use Bone::*;
-        let skeleton = Skeleton::find(bvh)?;
-        let rest = bvh.rest_positions();
-        let joint = |bone: Bone| skeleton.joints[bone.index()];
-        let at = |bone: Bone| joint(bone).map(|joint| rest[joint]);
-
-        // Up runs from the hips to the head, left from the right limbs to the left ones, and
-        // ahead is where the toes point, or else left × up as in a right-handed file.
-        let hips = at(Hips).expect("the skeleton has hips");
-        let up = at(Head)
-            .map(|head| head - hips)
-            .or_else(|| Some(hips - (at(LeftFoot)? + at(RightFoot)?) / 2.0))
-            .and_then(main_axis)
-            .ok_or("its skeleton has no head or feet to tell which way is up")?;
-        let mut across = Vec3::ZERO;
-        for (left, right) in [
-            (LeftUpperLeg, RightUpperLeg),
-            (LeftFoot, RightFoot),
-            (LeftUpperArm, RightUpperArm),
-            (LeftHand, RightHand),
-        ] {
-            if let (Some(left), Some(right)) = (at(left), at(right)) {
-                across += left - right;
-            }
-        }
-        let left = main_axis(across - up * across.dot(up)).ok_or("its left and right sides rest in the same place")?;
-        let mut ahead = left.cross(up);
-        let mut toes = Vec3::ZERO;
-        for (foot, toe) in [(LeftFoot, LeftToes), (RightFoot, RightToes)] {
-            let Some(foot) = joint(foot) else {
-                continue;
-            };
-            let tip = at(toe).or_else(|| bvh.joints[foot].end.map(|end| rest[foot] + end));
-            if let Some(tip) = tip {
-                toes += tip - rest[foot];
-            }
-        }
-        if (toes - up * toes.dot(up)).dot(ahead) < -0.5 * toes.length() {
-            ahead = -ahead;
-        }
-        let basis = Mat3::from_cols(left, up, ahead).transpose();
-
-        let mut bone_rest = [Vec3::ZERO; BONE_COUNT];
-        for &bone in Bone::ALL {
-            bone_rest[bone.index()] = match joint(bone) {
-                Some(joint) => basis * rest[joint],
-                None => humanoid_parent(bone).map_or(Vec3::ZERO, |parent| bone_rest[parent.index()]),
-            };
-        }
-        let corrections = t_pose_corrections(|bone| joint(bone).is_some(), &bone_rest, Straighten::Limbs);
-
-        let mut feet = Vec::new();
-        for bone in [LeftFoot, LeftToes, RightFoot, RightToes] {
-            if let Some(joint) = joint(bone) {
-                feet.push((joint, Vec3::ZERO));
-                if let Some(end) = bvh.joints[joint].end {
-                    feet.push((joint, end));
-                }
-            }
-        }
-
-        // Each leg, straightened: its length, and how high it holds the hips.
-        let mut legs = Vec::new();
-        for (upper, lower, foot, toe) in [
-            (LeftUpperLeg, LeftLowerLeg, LeftFoot, LeftToes),
-            (RightUpperLeg, RightLowerLeg, RightFoot, RightToes),
-        ] {
-            let (Some(_), Some(_), Some(ankle)) = (joint(upper), joint(lower), joint(foot)) else {
-                continue;
-            };
-            let [hip, knee, ankle_at] = [upper, lower, foot].map(|bone| bone_rest[bone.index()]);
-            let length = (knee - hip).length() + (ankle_at - knee).length();
-            let lowest = feet
-                .iter()
-                .filter(|&&(joint, _)| joint == ankle || Some(joint) == skeleton.joints[toe.index()])
-                .map(|&(joint, offset)| (basis * (rest[joint] + offset)).y)
-                .fold(ankle_at.y, f32::min);
-            legs.push((length, bone_rest[Hips.index()].y - hip.y + length + ankle_at.y - lowest));
-        }
-        let leg_length = if legs.is_empty() {
-            at(Head).map_or(1.0, |head| (head - hips).length())
-        } else {
-            legs.iter().map(|&(length, _)| length).sum::<f32>() / legs.len() as f32
-        };
-        if leg_length < 1e-4 {
-            return Err(String::from("its skeleton has no size"));
-        }
-        let standing_height = (!legs.is_empty()).then(|| legs.iter().map(|&(_, height)| height).sum::<f32>() / legs.len() as f32);
-
-        Ok(Self {
-            bvh,
-            skeleton,
-            basis,
-            corrections,
-            rest_hips: bone_rest[Hips.index()],
-            leg_length,
-            standing_height,
-            feet,
-        })
+    fn frame_time(&self) -> f64 {
+        self.frame_time
     }
 
-    /// A rotation in the file's axes, in the normalized frame's.
-    fn turn(&self, rotation: Quat) -> Quat {
-        Quat::from_mat3(&(self.basis * Mat3::from_quat(rotation) * self.basis.transpose()))
-    }
-
-    /// The pose at a frame of the file. `world` is room for each joint's world transform.
-    fn sample(&self, frame: usize, world: &mut Vec<(Quat, Vec3)>) -> Sample {
-        let values = self.bvh.frame(frame);
+    fn pose(&self, frame: usize, world: &mut Vec<(Quat, Vec3)>) {
+        let values = self.frame(frame);
         world.clear();
-        for joint in &self.bvh.joints {
+        for joint in &self.joints {
             let mut translation = joint.offset;
             let mut rotation = Quat::IDENTITY;
             for (channel, &value) in joint.channels.iter().zip(&values[joint.first..]) {
@@ -789,136 +307,24 @@ impl<'a> Retarget<'a> {
             let (parent_rotation, parent_position) = joint.parent.map_or((Quat::IDENTITY, Vec3::ZERO), |parent| world[parent]);
             world.push(((parent_rotation * rotation).normalize(), parent_position + parent_rotation * translation));
         }
-
-        let mut normalized = [Quat::IDENTITY; BONE_COUNT];
-        for &bone in Bone::ALL {
-            normalized[bone.index()] = match self.skeleton.turns[bone.index()] {
-                Some(joint) => (self.turn(world[joint].0) * self.corrections[bone.index()].inverse()).normalize(),
-                None => humanoid_parent(bone).map_or(Quat::IDENTITY, |parent| normalized[parent.index()]),
-            };
-        }
-        let hips = self.skeleton.joints[Bone::Hips.index()].expect("the skeleton has hips");
-        let floor = self
-            .feet
-            .iter()
-            .map(|&(joint, offset)| (self.basis * (world[joint].1 + world[joint].0 * offset)).y)
-            .fold(f32::INFINITY, f32::min);
-        Sample {
-            normalized,
-            hips: self.basis * world[hips].1,
-            floor,
-        }
-    }
-
-    /// Whether the first frame is a pose of its own, like the T-pose some conversions put
-    /// first for retargeting, rather than the start of the motion: it jumps to the second.
-    fn starts_with_a_pose(&self) -> bool {
-        let probe = self
-            .bvh
-            .frame_count()
-            .min((2.0 / self.bvh.frame_time) as usize + 2);
-        if probe < 5 {
-            return false;
-        }
-        let mut world = Vec::new();
-        let samples: Vec<Sample> = (0..probe).map(|frame| self.sample(frame, &mut world)).collect();
-        let bones: Vec<usize> = (0..BONE_COUNT).filter(|&index| self.skeleton.turns[index].is_some()).collect();
-        let change = |a: &Sample, b: &Sample| {
-            bones
-                .iter()
-                .map(|&index| a.normalized[index].angle_between(b.normalized[index]))
-                .sum::<f32>()
-                + 2.0 * (b.hips - a.hips).length() / self.leg_length
-        };
-        let mut steps: Vec<f32> = samples[1..].windows(2).map(|pair| change(&pair[0], &pair[1])).collect();
-        steps.sort_by(f32::total_cmp);
-        let typical = steps[steps.len() / 2].max(1e-3);
-        let first = change(&samples[0], &samples[1]);
-        first > 0.5 && first > 8.0 * typical
-    }
-
-    /// The motion at 30 frames per second.
-    fn frames(&self) -> Vec<Frame> {
-        let count = self.bvh.frame_count();
-        let start = usize::from(self.starts_with_a_pose());
-        let span = ((count - start - 1) as f64 * self.bvh.frame_time).min(MAX_SECONDS);
-        // A little slack, for frame times written to only a few digits.
-        let wanted = (span * f64::from(FPS) + 0.01).floor() as usize + 1;
-
-        let mut world = Vec::new();
-        let mut cached: Vec<(usize, Sample)> = Vec::new();
-        let mut samples = Vec::with_capacity(wanted);
-        for index in 0..wanted {
-            let at = start as f64 + index as f64 / f64::from(FPS) / self.bvh.frame_time;
-            let before = (at.floor() as usize).min(count - 1);
-            let after = (before + 1).min(count - 1);
-            cached.retain(|(frame, _)| *frame >= before);
-            for frame in [before, after] {
-                if !cached.iter().any(|(known, _)| *known == frame) {
-                    cached.push((frame, self.sample(frame, &mut world)));
-                }
-            }
-            let sample = |frame: usize| &cached.iter().find(|(known, _)| *known == frame).expect("sampled above").1;
-            samples.push(sample(before).blend(sample(after), (at - before as f64).clamp(0.0, 1.0) as f32));
-        }
-
-        // Turn the dance to face the front, as it does on average, or as it starts out when it
-        // spins all around.
-        let heading = |sample: &Sample| {
-            let ahead = sample.normalized[Bone::Hips.index()] * Vec3::Z;
-            Vec3::new(ahead.x, 0.0, ahead.z).try_normalize()
-        };
-        let mean = samples.iter().filter_map(heading).sum::<Vec3>() / samples.len() as f32;
-        let facing = if mean.length() > 0.3 {
-            mean
-        } else {
-            heading(&samples[0]).unwrap_or(Vec3::Z)
-        };
-        let to_front = Quat::from_rotation_y(-facing.x.atan2(facing.z));
-
-        // Heights are measured from the floor the feet stand on.
-        let mut floors: Vec<f32> = samples.iter().map(|sample| sample.floor).collect();
-        floors.sort_by(f32::total_cmp);
-        let floor = floors[((floors.len() - 1) as f32 * FLOOR_PERCENTILE) as usize];
-        let mean_height = samples.iter().map(|sample| sample.hips.y).sum::<f32>() / samples.len() as f32;
-
-        samples
-            .iter()
-            .map(|sample| {
-                let normalized = sample.normalized.map(|rotation| to_front * rotation);
-                let mut rotations = [Quat::IDENTITY; BONE_COUNT];
-                for &bone in Bone::ALL {
-                    let parent = humanoid_parent(bone).map_or(Quat::IDENTITY, |parent| normalized[parent.index()]);
-                    rotations[bone.index()] = (parent.inverse() * normalized[bone.index()]).normalize();
-                }
-                let moved = to_front * (sample.hips - self.rest_hips);
-                let height = match self.standing_height {
-                    Some(standing) if floor.is_finite() => sample.hips.y - floor - standing,
-                    _ => sample.hips.y - mean_height,
-                };
-                Frame {
-                    rotations,
-                    hips: Vec3::new(moved.x, height, moved.z) / self.leg_length,
-                    feet: [None, None],
-                    face: Face::default(),
-                }
-            })
-            .collect()
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::vrm::capture::Skeleton;
+    use crate::vrm::humanoid::Bone;
+    use crate::vrm::motion::Frame;
     use crate::vrm::rig::{Pose, Rig};
     use std::path::Path;
 
     /// A test skeleton's joint: its name, its parent, its offset and its end site.
-    struct J(&'static str, Option<usize>, [f32; 3], Option<[f32; 3]>);
+    pub(crate) struct J(pub &'static str, pub Option<usize>, pub [f32; 3], pub Option<[f32; 3]>);
 
     /// A small skeleton in the style of the CMU conversions, Y up and facing +Z: its legs rest
     /// 20° apart, its arms straight out. Legs are 16 units long.
-    fn cmu_skeleton() -> Vec<J> {
+    pub(crate) fn cmu_skeleton() -> Vec<J> {
         let (out, down) = (8.0 * 20f32.to_radians().sin(), -8.0 * 20f32.to_radians().cos());
         vec![
             J("Hips", None, [0.0, 0.0, 0.0], None),
@@ -949,14 +355,14 @@ mod tests {
         ]
     }
 
-    const LEFT_UP_LEG: usize = 2;
-    const LEFT_FOOT: usize = 4;
-    const RIGHT_UP_LEG: usize = 7;
-    const RIGHT_FOOT: usize = 9;
-    const LEFT_ARM: usize = 18;
+    pub(crate) const LEFT_UP_LEG: usize = 2;
+    pub(crate) const LEFT_FOOT: usize = 4;
+    pub(crate) const RIGHT_UP_LEG: usize = 7;
+    pub(crate) const RIGHT_FOOT: usize = 9;
+    pub(crate) const LEFT_ARM: usize = 18;
     /// Legs turned in to stand straight, and feet turned back to rest flat on the floor, as a
     /// performer's are.
-    const STRAIGHT_LEGS: [(usize, [f32; 3]); 4] = [
+    pub(crate) const STRAIGHT_LEGS: [(usize, [f32; 3]); 4] = [
         (LEFT_UP_LEG, [-20.0, 0.0, 0.0]),
         (LEFT_FOOT, [20.0, 0.0, 0.0]),
         (RIGHT_UP_LEG, [20.0, 0.0, 0.0]),
@@ -964,11 +370,11 @@ mod tests {
     ];
     /// How high the hips stand above the floor with straight legs: hip joints 1 below the hips,
     /// legs 16 long, ankles 0.5 above the toes.
-    const STANDING: f32 = 17.5;
+    pub(crate) const STANDING: f32 = 17.5;
 
     /// Writes a BVH file. The root has positions and rotations, every other joint rotations;
     /// each frame gives the root position and then every joint's Z, Y and X rotation.
-    fn write(joints: &[J], frames: &[Vec<f32>], frame_time: f32) -> String {
+    pub(crate) fn write(joints: &[J], frames: &[Vec<f32>], frame_time: f32) -> String {
         fn block(out: &mut String, joints: &[J], index: usize, order: &mut Vec<usize>) {
             order.push(index);
             let J(name, parent, [x, y, z], end) = &joints[index];
@@ -1001,7 +407,7 @@ mod tests {
     }
 
     /// A frame: the root at `hips`, and some joints turned, by Z, Y and X degrees.
-    fn frame(joints: usize, hips: [f32; 3], turns: &[(usize, [f32; 3])]) -> Vec<f32> {
+    pub(crate) fn frame(joints: usize, hips: [f32; 3], turns: &[(usize, [f32; 3])]) -> Vec<f32> {
         let mut values = vec![0.0; 3 + 3 * joints];
         values[..3].copy_from_slice(&hips);
         for &(joint, turn) in turns {
@@ -1015,42 +421,12 @@ mod tests {
     }
 
     /// Where `bone` points in the normalized frame, relative to the model.
-    fn pointing(frame: &Frame, bone: Bone, rest: Vec3) -> Vec3 {
+    pub(crate) fn pointing(frame: &Frame, bone: Bone, rest: Vec3) -> Vec3 {
         let world = Rig::world_rotations(&Pose {
             rotations: frame.rotations,
             hips_offset: frame.hips,
         });
         world[bone.index()] * rest
-    }
-
-    #[test]
-    fn reads_names_the_way_the_common_conventions_write_them() {
-        let read = |name: &str| {
-            let name = Name::read(name);
-            (name.side, name.base())
-        };
-        let left = |base: &str| (Some(Side::Left), String::from(base));
-        let right = |base: &str| (Some(Side::Right), String::from(base));
-        let center = |base: &str| (None, String::from(base));
-        assert_eq!(read("LeftUpLeg"), left("upleg"));
-        assert_eq!(read("mixamorig:LeftForeArm"), left("forearm"));
-        assert_eq!(read("mixamorig1_RightHandThumb1"), right("handthumb1"));
-        assert_eq!(read("Bip01 L Thigh"), left("thigh"));
-        assert_eq!(read("Bip001 R Toe0"), right("toe0"));
-        assert_eq!(read("upperarm_r"), right("upperarm"));
-        assert_eq!(read("lShldr"), left("shldr"));
-        assert_eq!(read("LHipJoint"), left("hipjoint"));
-        assert_eq!(read("Shoulder.L"), left("shoulder"));
-        assert_eq!(read("leftarm"), left("arm"));
-        assert_eq!(read("J_Bip_L_UpperArm"), left("upperarm"));
-        assert_eq!(read("J_Bip_C_Hips"), center("hips"));
-        assert_eq!(read("spine_01"), center("spine1"));
-        assert_eq!(read("Hips"), center("hips"));
-        assert_eq!(read("mPelvis"), center("pelvis"));
-        assert!(Name::read("HeadTop_End").last_word() != Some("head"));
-        assert_eq!(Name::read("thumb_01_l").finger("thumb1"), Some(Bone::LeftThumbMetacarpal));
-        assert_eq!(Name::read("lMid2").finger("mid2"), Some(Bone::LeftMiddleIntermediate));
-        assert_eq!(Name::read("RightHandPinky3").finger("handpinky3"), Some(Bone::RightLittleDistal));
     }
 
     fn mapped(joints: &[(&str, Option<usize>)]) -> Vec<(Bone, String)> {

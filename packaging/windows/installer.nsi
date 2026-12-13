@@ -1,6 +1,7 @@
-; The Windows installer: puts the VST3 and CLAP plugins where hosts look for them and the app in
-; Program Files, with Start menu shortcuts and an uninstaller. Build it with NSIS 3 (on Linux, the
-; nsis package) from an unpacked Windows release archive:
+; The Windows installer: a wizard that puts the VST3 and CLAP plugins where hosts look for them
+; and the app in Program Files, with Start menu shortcuts and an uninstaller, then says how to find
+; the plugin in a DAW and where dancers go, and can start the app, which opens its own guide. Build
+; it with NSIS 3 (on Linux, the nsis package) from an unpacked Windows release archive:
 ;
 ;   makensis -DVERSION=0.5.0 -DSOURCE=path/to/fossy-dancer-0.5.0-windows-x86_64 \
 ;     -DOUTFILE=path/to/fossy-dancer-0.5.0-windows-x86_64-setup.exe packaging/windows/installer.nsi
@@ -9,6 +10,7 @@
 
 Unicode true
 !include "MUI2.nsh"
+!include "nsDialogs.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
 
@@ -25,6 +27,7 @@ Unicode true
 !define NAME "Fossy Dancer"
 !define APP "${NAME}.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
+!define MANUAL "https://github.com/utku-helvaci/fossy-dancer#using-it"
 
 Name "${NAME} ${VERSION}"
 OutFile "${OUTFILE}"
@@ -43,15 +46,26 @@ VIAddVersionKey "FileDescription" "${NAME} installer"
 VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TEXT "This installs ${NAME} ${VERSION}: the VST3 and CLAP plugins, and the app, which also shows the dancer on the desktop.$\r$\n$\r$\nClose your DAW before you continue."
+!define MUI_WELCOMEPAGE_TITLE "Welcome to ${NAME} ${VERSION}"
+!define MUI_WELCOMEPAGE_TEXT "${NAME} is a character that dances in time with your music, in your DAW or on its own.$\r$\n$\r$\nThis wizard installs the VST3 and CLAP plugins and the app. It takes four steps: the license, what to install, where to put the app, and a page on what to do next.$\r$\n$\r$\nClose your DAW before you continue, so it picks up the plugins when it starts again."
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_LICENSEPAGE_TEXT_TOP "${NAME} is free software: you may use, share and change it under the GPL."
 !insertmacro MUI_PAGE_LICENSE "${SOURCE}\LICENSE"
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Pick the plugin formats your DAW loads. Not sure? Keep both: a DAW lists the one it supports."
 !insertmacro MUI_PAGE_COMPONENTS
+!define MUI_DIRECTORYPAGE_TEXT_TOP "The app goes in this folder. The plugins always go in Windows' shared VST3 and CLAP folders, where every DAW looks for them."
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\${APP}"
+Page custom NextStepsPage
+!define MUI_FINISHPAGE_TITLE "${NAME} is installed"
+!define MUI_FINISHPAGE_TEXT "Start the app to try the dancer without a DAW. The first time, it shows a short guide."
+!define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${NAME}"
-!define MUI_FINISHPAGE_RUN_NOTCHECKED
+!define MUI_FINISHPAGE_RUN_FUNCTION StartApp
+!define MUI_FINISHPAGE_SHOWREADME
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "Open the manual"
+!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION OpenManual
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -64,6 +78,28 @@ Function .onInit
   ${EndIf}
   SetRegView 64
   SetShellVarContext all
+FunctionEnd
+
+; What to do next: find the plugin in the DAW, and where dancers go.
+Function NextStepsPage
+  !insertmacro MUI_HEADER_TEXT "Next steps" "Finding ${NAME} in your DAW, and adding dancers."
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 100% "1.  Start your DAW. Most DAWs find new plugins when they start. If yours does not list ${NAME}, rescan plugins in its plugin settings.$\r$\n$\r$\n2.  Add ${NAME} to a track that plays audio, after its instrument, or to the master bus. It dances to the song while it plays and to the beat it hears while it is stopped. Notes sent to it pick its moves.$\r$\n$\r$\n3.  Open the plugin's window. The first time, a short guide shows you around.$\r$\n$\r$\n4.  The stick figure dancer is built in. Put sprite sheets, VRM and MMD models and dance motions in the dancer folder: Settings > Open dancer folder in the plugin's window."
+  Pop $0
+  nsDialogs::Show
+FunctionEnd
+
+; The installer runs as an administrator; Explorer starts the app and the manual as the user.
+Function StartApp
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\${APP}"'
+FunctionEnd
+
+Function OpenManual
+  Exec '"$WINDIR\explorer.exe" "${MANUAL}"'
 FunctionEnd
 
 Function un.onInit

@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "bmp", "gif"];
 /// VRM models, and MikuMikuDance's PMX and PMD.
 const MODEL_EXTENSIONS: [&str; 3] = ["vrm", "pmx", "pmd"];
-/// Motions: MikuMikuDance's, VRM animations, and BVH motion capture.
-const MOTION_EXTENSIONS: [&str; 3] = ["vmd", "vrma", "bvh"];
+/// Motions: MikuMikuDance's, VRM animations, and BVH and FBX motion capture.
+const MOTION_EXTENSIONS: [&str; 4] = ["vmd", "vrma", "bvh", "fbx"];
 /// MMD models come with their textures in their folder; those are not sprite sheets.
 const MMD_EXTENSIONS: [&str; 2] = ["pmx", "pmd"];
 /// How many levels of subfolders of a dancer folder are searched.
