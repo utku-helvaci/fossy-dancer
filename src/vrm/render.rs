@@ -41,6 +41,9 @@ const LIGHT_DIRECTION: Vec3 = Vec3::new(-0.35, 0.6, 0.72);
 const LIGHT_COLOR: Vec3 = Vec3::new(0.92, 0.91, 0.88);
 const SKY_COLOR: Vec3 = Vec3::new(0.34, 0.35, 0.4);
 const GROUND_COLOR: Vec3 = Vec3::new(0.2, 0.19, 0.19);
+/// How bright the main light and the sky and floor stay while spotlights shine.
+const SPOTLIT_KEY: f32 = 0.35;
+const SPOTLIT_AMBIENT: f32 = 0.55;
 
 /// How the rendered image relates to the model.
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +70,30 @@ pub struct Placement {
     pub reflection: Option<(Rect, f32, f32)>,
     pub mirror: bool,
     pub pixel_art: bool,
+    pub spotlights: Spotlights,
+}
+
+/// The most spotlights a model is lit by.
+pub const MAX_SPOTLIGHTS: usize = 4;
+
+/// Colored lights on the model, like stage spotlights: up to four, each with the direction it
+/// comes from (toward the light, x to the viewer's right, y up, z toward the viewer) and its
+/// color, linear, where 1 is as bright as the main light.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Spotlights {
+    pub count: usize,
+    pub directions: [Vec3; MAX_SPOTLIGHTS],
+    pub colors: [Vec3; MAX_SPOTLIGHTS],
+}
+
+impl Spotlights {
+    /// The same lights, coming from the other side, for a mirrored picture.
+    fn mirrored(mut self) -> Self {
+        for direction in &mut self.directions {
+            direction.x = -direction.x;
+        }
+        self
+    }
 }
 
 pub struct Renderer {
@@ -101,8 +128,9 @@ impl Renderer {
         let samples = if placement.pixel_art { 1 } else { MAX_SAMPLES };
         let window = Window::of(placement.body, canvas);
 
+        let spotlights = if placement.mirror { placement.spotlights.mirrored() } else { placement.spotlights };
         unsafe {
-            let Some(texture) = self.render(gl, frame, width, height, samples, window) else {
+            let Some(texture) = self.render(gl, frame, width, height, samples, window, &spotlights) else {
                 return;
             };
             let gpu = self.gpu.as_ref().expect("render creates the GPU state");
@@ -118,9 +146,16 @@ impl Renderer {
     /// Renders the model into an offscreen image of `width` × `height` pixels and returns its
     /// pixels (RGBA, premultiplied, bottom row first). For tests and snapshots.
     #[cfg(test)]
-    pub fn render_to_pixels(&mut self, gl: &glow::Context, frame: &Frame, width: i32, height: i32) -> Option<Vec<u8>> {
+    pub fn render_to_pixels(
+        &mut self,
+        gl: &glow::Context,
+        frame: &Frame,
+        width: i32,
+        height: i32,
+        spotlights: &Spotlights,
+    ) -> Option<Vec<u8>> {
         unsafe {
-            self.render(gl, frame, width, height, MAX_SAMPLES, Window::whole(width as f32 / height as f32))?;
+            self.render(gl, frame, width, height, MAX_SAMPLES, Window::whole(width as f32 / height as f32), spotlights)?;
             let targets = self.gpu.as_ref()?.targets.as_ref()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(targets.resolve_framebuffer));
             let mut pixels = vec![0; (width * height * 4) as usize];
@@ -131,6 +166,7 @@ impl Renderer {
     }
 
     /// Renders into the offscreen target and returns the resolved texture.
+    #[allow(clippy::too_many_arguments)]
     unsafe fn render(
         &mut self,
         gl: &glow::Context,
@@ -139,6 +175,7 @@ impl Renderer {
         height: i32,
         samples: i32,
         window: Window,
+        spotlights: &Spotlights,
     ) -> Option<glow::Texture> {
         if self.error.is_some() {
             return None;
@@ -158,7 +195,7 @@ impl Renderer {
             return None;
         }
         gpu.upload_frame(gl, &self.model, frame);
-        gpu.draw_model(gl, &self.model, width, height, window);
+        gpu.draw_model(gl, &self.model, width, height, window, spotlights);
         gpu.targets.as_ref().map(|targets| targets.resolve_texture)
     }
 
@@ -373,6 +410,9 @@ uniform vec3 u_light_color;
 uniform vec3 u_sky_color;
 uniform vec3 u_ground_color;
 uniform vec3 u_camera;
+uniform int u_spot_count;
+uniform vec3 u_spot_direction[4];
+uniform vec3 u_spot_color[4];
 
 out vec4 out_color;
 
@@ -405,6 +445,13 @@ void main() {
         vec3 uniform_gi = 0.5 * (u_sky_color + u_ground_color);
         vec3 gi = mix(raw_gi, uniform_gi, u_gi_equalization);
         color = direct + gi * base.rgb;
+        // Colored spotlights, with a soft toon edge.
+        for (int i = 0; i < 4; i++) {
+            if (i >= u_spot_count) {
+                break;
+            }
+            color += base.rgb * u_spot_color[i] * smoothstep(-0.05, 0.45, dot(normal, u_spot_direction[i]));
+        }
 
         vec3 view_x = normalize(vec3(view.z, 0.0, -view.x));
         vec3 view_y = cross(view, view_x);
@@ -447,7 +494,7 @@ void main() {
 }
 "#;
 
-const MODEL_UNIFORMS: [&str; 36] = [
+const MODEL_UNIFORMS: [&str; 39] = [
     "u_joints",
     "u_view_projection",
     "u_uv_transform",
@@ -484,6 +531,9 @@ const MODEL_UNIFORMS: [&str; 36] = [
     "u_sky_color",
     "u_ground_color",
     "u_camera",
+    "u_spot_count",
+    "u_spot_direction",
+    "u_spot_color",
 ];
 
 /// Texture units, one per sampler.
@@ -937,7 +987,7 @@ impl Gpu {
         gl.bind_buffer(glow::ARRAY_BUFFER, None);
     }
 
-    unsafe fn draw_model(&self, gl: &glow::Context, model: &Model, width: i32, height: i32, window: Window) {
+    unsafe fn draw_model(&self, gl: &glow::Context, model: &Model, width: i32, height: i32, window: Window, spotlights: &Spotlights) {
         let Some(targets) = &self.targets else {
             return;
         };
@@ -963,10 +1013,23 @@ impl Gpu {
         gl.uniform_4_f32(program.get("u_window"), center.x, center.y, scale.x, scale.y);
         gl.uniform_3_f32(program.get("u_camera"), camera.x, camera.y, camera.z);
         let light = LIGHT_DIRECTION.normalize();
+        let count = spotlights.count.min(MAX_SPOTLIGHTS);
+        // As on a stage, the other lights go down while spotlights shine.
+        let (key, ambient) = if count > 0 { (SPOTLIT_KEY, SPOTLIT_AMBIENT) } else { (1.0, 1.0) };
+        let [light_color, sky, ground] = [LIGHT_COLOR * key, SKY_COLOR * ambient, GROUND_COLOR * ambient];
         gl.uniform_3_f32(program.get("u_light_direction"), light.x, light.y, light.z);
-        gl.uniform_3_f32(program.get("u_light_color"), LIGHT_COLOR.x, LIGHT_COLOR.y, LIGHT_COLOR.z);
-        gl.uniform_3_f32(program.get("u_sky_color"), SKY_COLOR.x, SKY_COLOR.y, SKY_COLOR.z);
-        gl.uniform_3_f32(program.get("u_ground_color"), GROUND_COLOR.x, GROUND_COLOR.y, GROUND_COLOR.z);
+        gl.uniform_3_f32(program.get("u_light_color"), light_color.x, light_color.y, light_color.z);
+        gl.uniform_3_f32(program.get("u_sky_color"), sky.x, sky.y, sky.z);
+        gl.uniform_3_f32(program.get("u_ground_color"), ground.x, ground.y, ground.z);
+        let mut directions = [0.0f32; 3 * MAX_SPOTLIGHTS];
+        let mut colors = [0.0f32; 3 * MAX_SPOTLIGHTS];
+        for index in 0..count {
+            directions[3 * index..3 * index + 3].copy_from_slice(&spotlights.directions[index].normalize_or_zero().to_array());
+            colors[3 * index..3 * index + 3].copy_from_slice(&spotlights.colors[index].to_array());
+        }
+        gl.uniform_1_i32(program.get("u_spot_count"), count as i32);
+        gl.uniform_3_f32_slice(program.get("u_spot_direction"), &directions);
+        gl.uniform_3_f32_slice(program.get("u_spot_color"), &colors);
         gl.uniform_1_f32(program.get("u_aspect"), window.aspect);
         for (name, unit) in [
             ("u_joints", UNIT_JOINTS),

@@ -9,6 +9,8 @@ use std::sync::Arc;
 mod beat;
 mod builtin;
 mod catalog;
+mod chord_view;
+mod chords;
 mod dancer;
 mod desktop;
 mod editor;
@@ -26,8 +28,8 @@ use beat::BeatTracker;
 use desktop::supervisor::DesktopDancer;
 use harmony::Analyzer;
 pub use params::DancerParams;
-use params::{has_midi_channel, ALL_MIDI_CHANNELS, MAX_MOVES};
-use shared::{BeatSource, SharedState, DEFAULT_TEMPO};
+use params::{has_midi_channel, AudioChannels, ALL_MIDI_CHANNELS, MAX_MOVES};
+use shared::{BeatSource, SharedState, COLUMN_SECONDS, DEFAULT_TEMPO};
 use sysex::RawSysEx;
 
 /// Plugin instances alive in this process.
@@ -48,6 +50,8 @@ pub struct FossyDancer {
     listening: bool,
     /// The MIDI channels listened to in the last block.
     midi_channels: u16,
+    /// Seconds since the last column of the spectrogram.
+    column_time: f32,
 }
 
 impl Default for FossyDancer {
@@ -66,6 +70,7 @@ impl Default for FossyDancer {
             beats: BeatTracker::default(),
             listening: false,
             midi_channels: ALL_MIDI_CHANNELS,
+            column_time: 0.0,
         }
     }
 }
@@ -151,8 +156,10 @@ impl Plugin for FossyDancer {
         // Without a playing transport, the beat heard in the audio leads. In the standalone app
         // it always does: its transport is a clock that runs at a fixed tempo, or JACK's, which
         // hardly anyone starts.
-        let listening = self.params.hear_beat.value() && (!playing || desktop::supervisor::standalone());
         let audio_channels = self.params.audio_channels.value();
+        let listening = self.params.hear_beat.value()
+            && audio_channels != AudioChannels::Off
+            && (!playing || desktop::supervisor::standalone());
         let heard = if listening {
             self.beats.process(audio_channels.pick(buffer.as_slice_immutable()))
         } else {
@@ -197,7 +204,8 @@ impl Plugin for FossyDancer {
 
         // Listen before the audio may be muted below.
         let seconds = (buffer.samples() as f64 / self.sample_rate) as f32;
-        self.listen(audio_channels.pick(buffer.as_slice_immutable()), seconds, follow_harmony);
+        let harmony_wanted = self.params.harmony_wanted();
+        self.listen(audio_channels.pick(buffer.as_slice_immutable()), seconds, follow_harmony, harmony_wanted);
 
         // The buffer already holds the input, so leaving it alone passes the audio through.
         if !self.params.audio_thru.value() {
@@ -212,17 +220,33 @@ impl Plugin for FossyDancer {
 }
 
 impl FossyDancer {
-    /// Follows the harmony of this block's notes and audio, when `follow` is on, by switching
-    /// to the move of each new chord's scale degree. Real-time safe.
-    fn listen<C: AsRef<[f32]>>(&mut self, channels: &[C], seconds: f32, follow: bool) {
-        if !follow {
+    /// Listens to the harmony of this block's notes and audio while it is `wanted`, for the
+    /// editor's chord views, and adds the spectrogram's columns. When `follow` is on, it also
+    /// switches to the move of each new chord's scale degree. Real-time safe.
+    fn listen<C: AsRef<[f32]>>(&mut self, channels: &[C], seconds: f32, follow: bool, wanted: bool) {
+        if !wanted {
             self.harmony.idle(seconds);
             self.shared.set_harmony(harmony::Reading::default());
             self.harmony_move = None;
+            self.column_time = 0.0;
             return;
         }
         let reading = self.harmony.process(channels, seconds);
         self.shared.set_harmony(reading);
+
+        self.column_time += seconds;
+        if self.column_time >= COLUMN_SECONDS {
+            // After a long block, one column stands for it.
+            self.column_time = (self.column_time - COLUMN_SECONDS).min(COLUMN_SECONDS);
+            self.shared
+                .spectrum
+                .push(&self.harmony.levels(), self.harmony.midi_notes(), reading);
+        }
+
+        if !follow {
+            self.harmony_move = None;
+            return;
+        }
         if let Some(degree) = reading.degree() {
             let wanted = self.shared.harmony_move(degree);
             // Only on a change, so a move picked by hand stays until the next chord.
@@ -404,13 +428,13 @@ mod tests {
 
     #[test]
     fn listens_to_the_chosen_audio_channels() {
-        use params::AudioChannels;
         let stereo = [[1.0f32; 4], [2.0; 4]];
         assert_eq!(AudioChannels::Both.pick(&stereo).len(), 2);
         assert_eq!(AudioChannels::Left.pick(&stereo), &stereo[..1]);
         assert_eq!(AudioChannels::Right.pick(&stereo), &stereo[1..]);
         let mono = [[1.0f32; 4]];
         assert_eq!(AudioChannels::Right.pick(&mono), &mono[..]);
+        assert!(AudioChannels::Off.pick(&stereo).is_empty());
     }
 
     #[test]
@@ -440,7 +464,7 @@ mod tests {
                 plugin.harmony.note_on(note, 0.8);
             }
             for _ in 0..100 {
-                plugin.listen(&silence, 0.01, true);
+                plugin.listen(&silence, 0.01, true, true);
             }
             for &note in notes {
                 plugin.harmony.note_off(note);
@@ -453,6 +477,44 @@ mod tests {
         assert_eq!(play(&[45, 64, 69, 72]), "Clap");
         assert_eq!(play(&[41, 65, 69, 72]), "Wave");
         assert_eq!(play(&[48, 64, 67]), "Bounce");
+    }
+
+    #[test]
+    fn the_views_hear_the_chords_without_changing_moves() {
+        let mut plugin = FossyDancer::default();
+        let sample_rate = 44_100.0;
+        plugin.harmony.prepare(sample_rate);
+        // An A minor chord, with overtones, for two seconds; only the views listen.
+        let mut time = 0.0f32;
+        let mut block = [0.0f32; 441];
+        for _ in 0..200 {
+            for sample in &mut block {
+                *sample = [57u8, 60, 64, 69, 72, 76]
+                    .iter()
+                    .map(|&note| {
+                        let frequency = 440.0 * 2f32.powf((f32::from(note) - 69.0) / 12.0);
+                        (1..=3).map(|harmonic| (std::f32::consts::TAU * frequency * harmonic as f32 * time).sin() / harmonic as f32).sum::<f32>()
+                    })
+                    .sum::<f32>()
+                    * 0.05;
+                time += 1.0 / sample_rate;
+            }
+            plugin.listen(&[&block[..]], 0.01, false, true);
+        }
+        let mut columns = Vec::new();
+        plugin.shared.spectrum.read(&mut columns);
+        assert!((19..=21).contains(&columns.len()), "{} columns", columns.len());
+        let last = columns.last().unwrap();
+        assert_eq!(last.reading.chord.map(|chord| (chord.root, chord.quality)), Some((9, harmony::Quality::Minor)));
+        // The chord's notes are the loudest.
+        let a3 = 57 - harmony::LOWEST_NOTE;
+        assert!(last.levels[a3] > last.levels[a3 + 1] && last.levels[a3] > 100, "{:?}", &last.levels[..24]);
+        assert_eq!(plugin.shared.active_move.load(Ordering::Relaxed), shared::DEFAULT_MOVE);
+
+        // Nothing listens: the harmony and the spectrogram stop.
+        plugin.listen(&[&block[..]], 0.5, false, false);
+        assert_eq!(plugin.shared.harmony(), harmony::Reading::default());
+        assert_eq!(plugin.shared.spectrum.written(), columns.len() as u64);
     }
 
     #[test]

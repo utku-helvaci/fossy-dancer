@@ -1,4 +1,4 @@
-Fossy Dancer is a character that dances in time with your DAW: a CLAP and VST3 plugin plus a standalone app. It plays sprite sheets in the Fruity Dance format and 3D VRM and MMD models, dances imported MMD, VRM, BVH and FBX motions, hears the beat in audio, and can dance right on your desktop. Not affiliated with or endorsed by Image-Line.
+Fossy Dancer is a character that dances in time with your DAW: a CLAP and VST3 plugin plus a standalone app. It plays sprite sheets in the Fruity Dance format and 3D VRM and MMD models, dances imported MMD, VRM, BVH and FBX motions, hears the beat in audio, shows the chords it hears, and can dance right on your desktop. Not affiliated with or endorsed by Image-Line.
 
 | System | Download |
 |---|---|

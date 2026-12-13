@@ -1,6 +1,6 @@
 //! Lock-free state shared between the audio thread and the editor.
 
-use crate::harmony::Reading;
+use crate::harmony::{Reading, NOTES};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
@@ -72,6 +72,8 @@ pub struct SharedState {
     harmony_moves: [AtomicUsize; 7],
     /// What the harmony analysis hears, as a packed [`crate::harmony::Reading`].
     harmony: AtomicU64,
+    /// The notes heard over time, for the spectrogram.
+    pub spectrum: Spectrum,
 }
 
 impl Default for SharedState {
@@ -94,6 +96,7 @@ impl Default for SharedState {
             move_names: RwLock::new(Vec::new()),
             harmony_moves: std::array::from_fn(|_| AtomicUsize::new(0)),
             harmony: AtomicU64::new(0),
+            spectrum: Spectrum::default(),
         }
     }
 }
@@ -190,5 +193,125 @@ impl SharedState {
 
     pub fn harmony(&self) -> Reading {
         Reading::unpack(self.harmony.load(Ordering::Relaxed))
+    }
+}
+
+/// Columns of the spectrogram kept: about 25 seconds.
+pub const SPECTRUM_COLUMNS: usize = 256;
+/// Seconds between columns.
+pub const COLUMN_SECONDS: f32 = 0.1;
+/// The quietest level shown, in decibels below full scale.
+const SPECTRUM_FLOOR_DB: f32 = 54.0;
+
+/// One moment of the spectrogram.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Column {
+    /// How loud each note from C3 to B6 was, from 0 (silent) to 255 (full scale).
+    pub levels: [u8; NOTES],
+    /// The MIDI notes from C3 to B6 that sounded, one bit each from C3 up.
+    pub notes: u64,
+    pub reading: Reading,
+}
+
+/// The notes heard over time: written by the audio thread, a column at a time, and read by the
+/// editor. Lock-free; a column read while it is being written may mix old and new values.
+pub struct Spectrum {
+    levels: Box<[AtomicU8]>,
+    notes: Box<[AtomicU64]>,
+    readings: Box<[AtomicU64]>,
+    /// Columns written so far.
+    written: AtomicU64,
+}
+
+impl Default for Spectrum {
+    fn default() -> Self {
+        Self {
+            levels: (0..SPECTRUM_COLUMNS * NOTES).map(|_| AtomicU8::new(0)).collect(),
+            notes: (0..SPECTRUM_COLUMNS).map(|_| AtomicU64::new(0)).collect(),
+            readings: (0..SPECTRUM_COLUMNS).map(|_| AtomicU64::new(0)).collect(),
+            written: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Spectrum {
+    /// Adds a column: each note's amplitude (1 is full scale), the MIDI notes that sound, and
+    /// the harmony. Real-time safe.
+    pub fn push(&self, levels: &[f32; NOTES], notes: u64, reading: Reading) {
+        let written = self.written.load(Ordering::Relaxed);
+        let column = (written % SPECTRUM_COLUMNS as u64) as usize;
+        for (slot, &level) in self.levels[column * NOTES..(column + 1) * NOTES].iter().zip(levels) {
+            let decibels = 20.0 * level.max(1e-6).log10();
+            let scaled = ((decibels + SPECTRUM_FLOOR_DB) / SPECTRUM_FLOOR_DB).clamp(0.0, 1.0);
+            slot.store((scaled * 255.0).round() as u8, Ordering::Relaxed);
+        }
+        self.notes[column].store(notes, Ordering::Relaxed);
+        self.readings[column].store(reading.pack(), Ordering::Relaxed);
+        self.written.store(written + 1, Ordering::Release);
+    }
+
+    /// Columns written so far.
+    pub fn written(&self) -> u64 {
+        self.written.load(Ordering::Acquire)
+    }
+
+    /// The latest columns, oldest first, into `columns`.
+    pub fn read(&self, columns: &mut Vec<Column>) {
+        columns.clear();
+        let written = self.written();
+        let count = written.min(SPECTRUM_COLUMNS as u64);
+        for age in (0..count).rev() {
+            let column = ((written - 1 - age) % SPECTRUM_COLUMNS as u64) as usize;
+            let mut levels = [0u8; NOTES];
+            for (level, slot) in levels.iter_mut().zip(&self.levels[column * NOTES..(column + 1) * NOTES]) {
+                *level = slot.load(Ordering::Relaxed);
+            }
+            columns.push(Column {
+                levels,
+                notes: self.notes[column].load(Ordering::Relaxed),
+                reading: Reading::unpack(self.readings[column].load(Ordering::Relaxed)),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harmony::{Chord, Quality};
+
+    #[test]
+    fn the_spectrogram_keeps_its_latest_columns() {
+        let spectrum = Spectrum::default();
+        let mut columns = Vec::new();
+        spectrum.read(&mut columns);
+        assert!(columns.is_empty());
+
+        let mut levels = [0.0f32; NOTES];
+        levels[0] = 1.0;
+        levels[1] = 0.001;
+        let reading = Reading {
+            key: None,
+            chord: Some(Chord { root: 7, quality: Quality::Major }),
+            source: None,
+        };
+        for index in 0..SPECTRUM_COLUMNS + 10 {
+            spectrum.push(&levels, index as u64, reading);
+        }
+        spectrum.read(&mut columns);
+        assert_eq!(columns.len(), SPECTRUM_COLUMNS);
+        // Oldest first: the first ten columns have been written over.
+        assert_eq!(columns[0].notes, 10);
+        assert_eq!(columns.last().unwrap().notes, (SPECTRUM_COLUMNS + 9) as u64);
+        assert_eq!(columns[0].reading, reading);
+        // Full scale is loudest, -60 dB below the floor, and silence nothing.
+        assert_eq!(columns[0].levels[0], 255);
+        assert_eq!(columns[0].levels[1], 0);
+        let quiet = [0.1f32; NOTES];
+        spectrum.push(&quiet, 0, reading);
+        spectrum.read(&mut columns);
+        let expected = ((SPECTRUM_FLOOR_DB - 20.0) / SPECTRUM_FLOOR_DB * 255.0).round() as u8;
+        assert_eq!(columns.last().unwrap().levels[0], expected);
+        assert_eq!(columns[0].levels[2], 0);
     }
 }

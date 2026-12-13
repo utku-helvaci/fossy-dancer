@@ -30,6 +30,9 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
   second move, and so on. The Move parameter can also be automated.
 - Listens to the MIDI channels and the audio channels you choose. See
   [Choosing what it listens to](#choosing-what-it-listens-to).
+- Shows the harmony: a chord wheel for each chord heard, stacked with the ones before, a
+  spectrogram of the notes with each chord boxed in its color, and spotlights in the chords'
+  colors that light the dancer. You choose the colors. See [Seeing the harmony](#seeing-the-harmony).
 - Or let music theory choose: the dancer finds the key and the chords and gives every chord of
   the key its own move, so the dance follows the chord progression. See
   [Following the harmony](#following-the-harmony).
@@ -189,7 +192,10 @@ Tests that need the models from `scripts/fetch-assets.sh` skip them when they ar
 every move of every model in `assets/vrm/` and `assets/mmd/`, run
 `cargo test --release --lib vrm_snapshots -- --ignored`, which writes one picture per model to
 `target/vrm-snapshots/`. With `FOSSY_SNAPSHOT_MOTION=path/to/dance.vmd` it shows moments of that
-motion instead. It renders without a window, so it needs a GPU driver with EGL. To check an FBX
+motion instead, and with `FOSSY_SNAPSHOT_SPOTLIGHTS=1` lit by two colored spotlights. It renders
+without a window, so it needs a GPU driver with EGL. The same goes for
+`cargo test --release --lib chord_view_snapshot -- --ignored`, which draws the chord wheels, the
+spectrogram and the spotlights for a made-up progression to `target/chord-views.png`. To check an FBX
 motion against the BVH it was made from (by Blender, say), run
 `FOSSY_BVH=dance.bvh FOSSY_FBX=dance.fbx cargo test --lib matches_a_bvh_file -- --ignored --nocapture`.
 
@@ -233,15 +239,16 @@ A MIDI track without an instrument before it has no audio to listen to.
 
 By default the dancer follows notes on all 16 MIDI channels and hears the beat and the chords in
 both audio channels. Under **Settings**, **MIDI channels** has a button for each channel: click
-one to stop or start listening to it, shift-click it to listen to that channel alone, and press
-**All** to listen to every channel again. A channel's number lights up when MIDI comes in on it,
-so you can see where your notes arrive. Notes on the other channels still go on to the MIDI
-output, but they don't pick moves, make the dancer dance or count as chords. The MIDI light at
-the top shows them dimmed.
+one to stop or start listening to it, shift-click it to listen to that channel alone, press
+**All** to listen to every channel again and **None** to listen to none. A channel's number
+lights up when MIDI comes in on it, so you can see where your notes arrive. Notes on the other
+channels still go on to the MIDI output, but they don't pick moves, make the dancer dance or
+count as chords. The MIDI light at the top shows them dimmed.
 
 **Audio channels** picks the input the beat and the chords are heard in: left and right
-together, or just one of them, for example when the drums come in on one side. **Audio thru**
-still passes both. The project saves both choices.
+together, just one of them (for example when the drums come in on one side), or **None**, when the
+beat should come from the host only and the chords from MIDI notes only. **Audio thru** still
+passes both channels. The project saves both choices.
 
 ### Standalone
 
@@ -318,6 +325,29 @@ The line under the dancer menu shows what Fossy Dancer hears, for example
   beats at normal speed.
 - While it is on, notes no longer select moves directly. A move you pick by hand stays until
   the next chord change.
+
+### Seeing the harmony
+
+Under **Settings**, **Show** turns on three views of the chords Fossy Dancer hears: from MIDI
+notes or, without them, from the audio. They work with or without **Follow harmony**; without
+it, the moves stay as they are.
+
+- **Chord wheel**: the circle of fifths, with the major chords around the outside, their
+  relative minor chords inside them and the diminished chords innermost. The chord that plays is
+  lit in its color and named in the middle with its roman numeral, and the key's seven chords are
+  framed and numbered. Each new chord brings a wheel to the front, at the upper left of the stage,
+  and the wheels before it stack below and to the right, fading until they leave the stage.
+- **Spectrogram**: a strip along the top of the stage with the notes from C3 to B6 over the last
+  25 seconds, quiet ones dark and loud ones bright. Each chord is boxed and named in its color,
+  with its notes marked across the box, and MIDI notes show as white marks.
+- **Spotlights**: each chord's color lights the dancer from a lamp above the stage. The newest
+  chord's shines from the middle, and earlier ones from the sides, dimmer as they get older,
+  swaying with the beat. 3D dancers are lit by the colored light itself while the other stage
+  lights dim; sprite sheets get a glow. The desktop dancer goes without.
+
+**Chord colors** sets the color of each place on the wheel. A chord's relative minor shares its
+color a shade darker, and the diminished chord beside them darker still, so chords that belong
+together look alike. **Reset** brings back the rainbow. The project saves the colors.
 
 ### Update check
 

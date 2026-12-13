@@ -2,6 +2,8 @@
 //! example while capturing the window in OBS).
 
 use crate::catalog::{self, display_path, DancerEntry};
+use crate::chord_view::{self, ChordHistory, SpectrogramView};
+use crate::chords::{ChordColors, Ring};
 use crate::desktop::supervisor::standalone;
 use crate::desktop::supervisor::DesktopDancer;
 use crate::harmony::{Reading, Source};
@@ -46,6 +48,11 @@ struct Stage {
     channel_lit_until: [Option<Instant>; 16],
     /// The step of the guide on show, if it is.
     guide: Option<usize>,
+    /// The chords heard, for the chord wheels and the spotlights.
+    history: ChordHistory,
+    spectrogram: SpectrogramView,
+    /// Where the dancer stood in the last frame, for the spotlights to aim at.
+    last_body: Option<Rect>,
 }
 
 impl Stage {
@@ -60,12 +67,16 @@ impl Stage {
             channel_events_seen: [0; 16],
             channel_lit_until: [None; 16],
             guide: None,
+            history: ChordHistory::default(),
+            spectrogram: SpectrogramView::default(),
+            last_body: None,
         }
     }
 
     /// Called every time the window opens.
     fn opened(&mut self) {
         self.view.new_context();
+        self.spectrogram.reset();
         self.view.rescan();
         updates::start();
         if self.guide.is_none() && !guide::seen() {
@@ -150,7 +161,7 @@ impl Stage {
                 }
             });
         });
-        if params.follow_harmony.value() {
+        if params.harmony_wanted() {
             ui.label(RichText::new(harmony_status(self.shared.harmony())).small());
         }
 
@@ -203,6 +214,11 @@ impl Stage {
                          dancers look sad on minor chords.",
                     );
                 });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Show");
+                    self.view_toggles(ui, setter);
+                });
+                self.chord_colors(ui);
                 ui.add_enabled_ui(!params.follow_harmony.value(), |ui| {
                     ui.horizontal_wrapped(|ui| {
                         toggle(ui, &params.notes_select_moves, setter).on_hover_text(
@@ -216,7 +232,8 @@ impl Stage {
                 self.midi_channels(ui);
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Audio channels").on_hover_text(
-                        "The input channels the beat and the chords are heard in. Notes and audio \
+                        "The input channels the beat and the chords are heard in. With None, the \
+                         beat comes from the host and the chords from MIDI notes. Notes and audio \
                          pass through on every channel either way.",
                     );
                     enum_menu(ui, "audio-channels", &params.audio_channels, setter);
@@ -425,12 +442,20 @@ impl Stage {
         let now = Instant::now();
         let channels = self.params.midi_channels.load(Ordering::Relaxed);
         let mut wanted = channels;
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             ui.label("MIDI channels").on_hover_text(
                 "The channels whose notes pick moves, make the dancer dance and give the \
                  chords. Notes on the others pass through untouched. A channel lights up when \
                  MIDI comes in on it.",
             );
+            if ui.small_button("All").clicked() {
+                wanted = ALL_MIDI_CHANNELS;
+            }
+            if ui.small_button("None").on_hover_text("Notes then only pass through").clicked() {
+                wanted = 0;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for channel in 0..16u8 {
                 let index = usize::from(channel);
@@ -454,10 +479,6 @@ impl Stage {
                     let alone = ui.input(|input| input.modifiers.shift);
                     wanted = if alone { 1 << channel } else { wanted ^ (1 << channel) };
                 }
-            }
-            ui.add_space(6.0);
-            if ui.small_button("All").clicked() {
-                wanted = ALL_MIDI_CHANNELS;
             }
         });
         if wanted != channels {
@@ -575,6 +596,16 @@ impl Stage {
                 });
             }
             4 => {
+                heading(ui, "See the harmony");
+                ui.label(
+                    "Fossy Dancer can show the chords it hears: a chord wheel for each, a spectrogram \
+                     of the notes with each chord boxed in its color, and spotlights in the chords' \
+                     colors on the dancer. Pick the colors too.",
+                );
+                ui.horizontal_wrapped(|ui| self.view_toggles(ui, setter));
+                self.chord_colors(ui);
+            }
+            5 => {
                 heading(ui, "Dance on your desktop");
                 ui.label(
                     "The dancer can also leave this window and dance on your desktop, over your \
@@ -633,35 +664,120 @@ impl Stage {
         let background = self.params.background.value();
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, background_color(background));
+        let now = Instant::now();
+        let colors = self.params.chord_colors();
+        if self.params.harmony_wanted() {
+            self.history.update(self.shared.harmony(), now);
+        } else {
+            self.history.clear();
+        }
+
+        // The spectrogram along the top, the dancer's stage below it.
+        let mut stage = rect;
+        if self.params.show_spectrogram.value() {
+            let height = (rect.height() * 0.3).clamp(56.0, 180.0);
+            let strip = Rect::from_min_size(rect.min, vec2(rect.width(), height));
+            self.spectrogram.draw(&painter, strip, &self.shared.spectrum, &colors, WHEEL_TEXT);
+            stage.min.y += height;
+        }
 
         // Dragging moves the dancer around, double-clicking puts it back in the middle.
         if response.dragged() || response.double_clicked() {
             if let Ok(mut offset) = self.params.offset.write() {
                 let delta = response.drag_delta();
-                offset.0 = (offset.0 + delta.x / rect.width()).clamp(-0.5, 0.5);
-                offset.1 = (offset.1 + delta.y / rect.height()).clamp(-0.5, 0.5);
+                offset.0 = (offset.0 + delta.x / stage.width()).clamp(-0.5, 0.5);
+                offset.1 = (offset.1 + delta.y / stage.height()).clamp(-0.5, 0.5);
                 if response.double_clicked() {
                     *offset = (0.0, 0.0);
                 }
             }
         }
+
+        // Spotlights behind the dancer, and the chord wheels.
+        let snapshot = self.shared.snapshot();
+        let spots = if self.params.spotlights.value() {
+            let since = snapshot.age.map_or(0.0, |age| age.as_secs_f64());
+            chord_view::spots(&self.history, &colors, now, snapshot.beat + since * snapshot.tempo / 60.0)
+        } else {
+            Vec::new()
+        };
+        if let Some(body) = self.last_body.filter(|_| !spots.is_empty()) {
+            chord_view::draw_beams(&painter, stage, body, &spots);
+        }
+        if self.params.show_wheel.value() {
+            chord_view::draw_wheel_stack(&painter, stage, &self.history, &colors, now, WHEEL_TEXT, WHEEL_PANEL);
+        }
+
         // Like in Fruity Dance, the last row plays while the dancer is held with the mouse.
         let held = response.is_pointer_button_down_on();
-        let settings = ViewSettings::from_params(&self.params, &self.shared);
-        self.view.draw(
-            &painter,
-            rect,
-            &settings,
-            self.shared.snapshot(),
-            held,
-            text_color(background),
-            Instant::now(),
+        let mut settings = ViewSettings::from_params(&self.params, &self.shared);
+        if let Some(body) = self.last_body {
+            settings.spotlights = chord_view::model_lights(&spots, stage, body);
+        }
+        let body = self
+            .view
+            .draw(&painter, stage, &settings, snapshot, held, text_color(background), now);
+        if let Some(body) = body.filter(|_| !spots.is_empty() && !self.view.shows_model()) {
+            chord_view::draw_light_on(&painter, body, &spots);
+        }
+        self.last_body = body;
+    }
+
+    /// The switches for the chord views.
+    fn view_toggles(&mut self, ui: &mut Ui, setter: &ParamSetter) {
+        let params = self.params.clone();
+        toggle(ui, &params.show_wheel, setter).on_hover_text(
+            "A chord wheel for each chord heard, over the stage: the newest in front, the ones \
+             before stacked below and to the right, fading away.",
         );
+        toggle(ui, &params.show_spectrogram, setter).on_hover_text(
+            "The notes heard from C3 to B6 over the last 25 seconds, with each chord boxed and \
+             named in its color, and the MIDI notes marked.",
+        );
+        toggle(ui, &params.spotlights, setter).on_hover_text(
+            "Each chord's color lights the dancer from a lamp above the stage: the newest chord's \
+             from the middle, the ones before from the sides.",
+        );
+    }
+
+    /// The color of each place on the chord wheel, to pick.
+    fn chord_colors(&mut self, ui: &mut Ui) {
+        let mut colors = self.params.chord_colors();
+        let before = colors.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Chord colors").on_hover_text(
+                "The color of each place on the chord wheel: a major chord, with its relative minor \
+                 a shade darker and the diminished chord beside them darker still.",
+            );
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().interact_size = vec2(16.0, 16.0);
+            for (place, color) in colors.places.iter_mut().enumerate() {
+                ui.color_edit_button_srgb(color).on_hover_text(format!(
+                    "{}, {} and {}",
+                    Ring::Major.labels()[place],
+                    Ring::Minor.labels()[place],
+                    Ring::Diminished.labels()[place]
+                ));
+            }
+            ui.add_space(4.0);
+            if ui.small_button("Reset").clicked() {
+                colors = ChordColors::default();
+            }
+        });
+        if colors != before {
+            if let Ok(mut current) = self.params.chord_colors.write() {
+                *current = colors;
+            }
+        }
     }
 }
 
 /// How many steps the guide has.
-const GUIDE_STEPS: usize = 6;
+const GUIDE_STEPS: usize = 7;
+
+/// The chord wheels' own colors, readable on any background.
+const WHEEL_PANEL: Color32 = Color32::from_rgb(24, 24, 30);
+const WHEEL_TEXT: Color32 = Color32::from_rgb(236, 236, 242);
 
 /// The color of a light that is on.
 const LIT_GREEN: Color32 = Color32::from_rgb(90, 230, 120);

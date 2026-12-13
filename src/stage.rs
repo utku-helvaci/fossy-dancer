@@ -10,7 +10,7 @@ use crate::shared::{SharedState, TransportSnapshot};
 use crate::vrm::dance::{self, Timing};
 use crate::vrm::motion::Motion;
 use crate::vrm::performer::Performer;
-use crate::vrm::render::{self, Placement, Renderer};
+use crate::vrm::render::{self, Placement, Renderer, Spotlights};
 use crate::vrm::Model;
 use nih_plug_egui::egui::{
     self, epaint::Vertex, pos2, vec2, Align2, Color32, FontId, ImageData, Mesh, Painter, Pos2,
@@ -54,6 +54,9 @@ pub struct ViewSettings {
     pub offset: (f32, f32),
     /// The feel of the chord that plays, when moves follow the harmony. Tints 3D faces.
     pub mood: Mood,
+    /// Colored lights on 3D dancers, set by the editor. The desktop dancer goes without.
+    #[serde(skip)]
+    pub spotlights: Spotlights,
 }
 
 impl Default for ViewSettings {
@@ -71,6 +74,7 @@ impl Default for ViewSettings {
             pixel_art: false,
             offset: (0.0, 0.0),
             mood: Mood::Neutral,
+            spotlights: Spotlights::default(),
         }
     }
 }
@@ -94,6 +98,7 @@ impl ViewSettings {
             } else {
                 Mood::Neutral
             },
+            spotlights: Spotlights::default(),
         }
     }
 }
@@ -239,6 +244,11 @@ impl DancerView {
                 self.start_loading(entry);
             }
         }
+    }
+
+    /// Whether the dancer on show is a 3D model.
+    pub fn shows_model(&self) -> bool {
+        matches!(self.shown, Some(Shown::Model { .. }))
     }
 
     pub fn catalog(&self) -> &[DancerEntry] {
@@ -517,6 +527,7 @@ impl DancerView {
                     reflection: layout.reflection.map(|reflection| (reflection, REFLECTION_DEPTH, 0.6 * settings.reflect)),
                     mirror: settings.mirror,
                     pixel_art: settings.pixel_art,
+                    spotlights: settings.spotlights,
                 };
                 let renderer = renderer.clone();
                 painter.add(egui::PaintCallback {

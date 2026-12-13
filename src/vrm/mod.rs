@@ -21,7 +21,7 @@ pub mod render;
 pub mod rig;
 // Renders through EGL, which macOS does not have.
 #[cfg(all(test, not(target_os = "macos")))]
-mod snapshot;
+pub(crate) mod snapshot;
 mod spring;
 mod vmd;
 mod vrma;

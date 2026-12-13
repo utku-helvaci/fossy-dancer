@@ -27,6 +27,44 @@ fn knob(name: &str) -> Option<String> {
 /// Phases within a row to show for each move.
 const PHASES: [f32; 4] = [0.0, 0.25, 0.5, 0.75];
 
+/// An OpenGL context without a window, on an EGL device (`FOSSY_SNAPSHOT_DEVICE` picks which,
+/// counted from 0). It stays current until dropped.
+pub(crate) struct Headless {
+    display: Display,
+    _context: glutin::api::egl::context::PossiblyCurrentContext,
+}
+
+impl Headless {
+    pub(crate) fn new() -> Self {
+        let device_index: usize = knob("FOSSY_SNAPSHOT_DEVICE").and_then(|i| i.parse().ok()).unwrap_or(0);
+        let device = Device::query_devices()
+            .expect("EGL devices")
+            .nth(device_index)
+            .expect("an EGL device");
+        eprintln!("EGL device: {:?}", device.name());
+        let display = unsafe { Display::with_device(&device, None) }.expect("an EGL display");
+        let template = ConfigTemplateBuilder::new()
+            .with_surface_type(ConfigSurfaceTypes::empty())
+            .build();
+        let config = unsafe { display.find_configs(template) }
+            .expect("configs")
+            .next()
+            .expect("a config");
+        let attributes = ContextAttributesBuilder::new()
+            .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 2))))
+            .build(None);
+        let context = unsafe { display.create_context(&config, &attributes) }
+            .expect("a context")
+            .make_current_surfaceless()
+            .expect("a current context");
+        Self { display, _context: context }
+    }
+
+    pub(crate) fn gl(&self) -> glow::Context {
+        unsafe { glow::Context::from_loader_function_cstr(|name| self.display.get_proc_address(name)) }
+    }
+}
+
 #[test]
 #[ignore]
 fn vrm_snapshots() {
@@ -34,30 +72,8 @@ fn vrm_snapshots() {
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/vrm-snapshots");
     std::fs::create_dir_all(&out).unwrap();
 
-    let device_index: usize = knob("FOSSY_SNAPSHOT_DEVICE").and_then(|i| i.parse().ok()).unwrap_or(0);
-    let device = Device::query_devices()
-        .expect("EGL devices")
-        .nth(device_index)
-        .expect("an EGL device");
-    eprintln!("EGL device: {:?}", device.name());
-    let display = unsafe { Display::with_device(&device, None) }.expect("an EGL display");
-    let template = ConfigTemplateBuilder::new()
-        .with_surface_type(ConfigSurfaceTypes::empty())
-        .build();
-    let config = unsafe { display.find_configs(template) }
-        .expect("configs")
-        .next()
-        .expect("a config");
-    let attributes = ContextAttributesBuilder::new()
-        .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 2))))
-        .build(None);
-    let context = unsafe { display.create_context(&config, &attributes) }
-        .expect("a context")
-        .make_current_surfaceless()
-        .expect("a current context");
-    let gl = unsafe {
-        glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name))
-    };
+    let headless = Headless::new();
+    let gl = headless.gl();
     eprintln!("OpenGL: {:?}", glow::HasContext::version(&gl));
 
     let cell_height: u32 = knob("FOSSY_SNAPSHOT_HEIGHT").and_then(|h| h.parse().ok()).unwrap_or(260);
@@ -72,6 +88,16 @@ fn vrm_snapshots() {
         _ => Mood::Neutral,
     };
     let model_filter = knob("FOSSY_SNAPSHOT_MODEL");
+    // Stage spotlights from the upper left (red) and right (blue), as for two chords.
+    let spotlights = if knob("FOSSY_SNAPSHOT_SPOTLIGHTS").is_some_and(|value| value != "0") {
+        super::render::Spotlights {
+            count: 2,
+            directions: [glam::Vec3::new(-0.8, 0.9, 0.5), glam::Vec3::new(0.8, 0.9, 0.5), glam::Vec3::ZERO, glam::Vec3::ZERO],
+            colors: [glam::Vec3::new(0.9, 0.15, 0.1), glam::Vec3::new(0.1, 0.3, 0.95), glam::Vec3::ZERO, glam::Vec3::ZERO],
+        }
+    } else {
+        super::render::Spotlights::default()
+    };
     let motion = knob("FOSSY_SNAPSHOT_MOTION").map(|path| {
         let motion = super::motion::Motion::load(Path::new(&path)).unwrap_or_else(|err| panic!("{err}"));
         Arc::<[super::motion::Motion]>::from(vec![motion])
@@ -132,7 +158,7 @@ fn vrm_snapshots() {
             }
             for (column, frame) in frames.into_iter().enumerate() {
                 let pixels = renderer
-                    .render_to_pixels(&gl, &frame, width as i32, cell_height as i32)
+                    .render_to_pixels(&gl, &frame, width as i32, cell_height as i32, &spotlights)
                     .unwrap_or_else(|| panic!("{:?}", renderer.error()));
                 for y in 0..cell_height {
                     for x in 0..width {
@@ -154,5 +180,5 @@ fn vrm_snapshots() {
         renderer.destroy(&gl);
         eprintln!("wrote {name}.png");
     }
-    drop(context);
+    drop(headless);
 }

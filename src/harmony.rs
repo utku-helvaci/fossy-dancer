@@ -111,7 +111,8 @@ pub struct Chord {
 }
 
 impl Chord {
-    fn tones(self) -> impl Iterator<Item = usize> {
+    /// The chord's pitch classes, C = 0.
+    pub fn tones(self) -> impl Iterator<Item = usize> {
         let root = usize::from(self.root);
         self.quality.intervals().iter().map(move |interval| (root + interval) % 12)
     }
@@ -424,9 +425,9 @@ const ANALYSIS_RATE: f32 = 11_025.0;
 const WINDOW: usize = 2048;
 /// Samples between analyses, about 0.09 s.
 const HOP: usize = 1024;
-/// The notes measured: C3 to B6.
-const LOWEST_NOTE: usize = 48;
-const NOTES: usize = 48;
+/// The notes measured: C3 to B6. The spectrogram shows them too.
+pub const LOWEST_NOTE: usize = 48;
+pub const NOTES: usize = 48;
 /// Quieter audio (RMS, full scale = 1) is not analyzed.
 const SILENCE: f32 = 0.003;
 
@@ -481,6 +482,9 @@ struct AudioChroma {
     scratch: Vec<f32>,
     /// `2 cos ω` for each note, for the Goertzel filters.
     coefficients: [f32; NOTES],
+    /// How loud each note was in the latest analysis, as the amplitude of a sine (1 is full
+    /// scale).
+    levels: [f32; NOTES],
     /// The latest pitch classes, or `None` while it is quiet.
     profile: Option<Profile>,
 }
@@ -505,8 +509,15 @@ impl AudioChroma {
                 let frequency = 440.0 * 2f32.powf((LOWEST_NOTE + i) as f32 / 12.0 - 69.0 / 12.0);
                 2.0 * (TAU * frequency / rate).cos()
             }),
+            levels: [0.0; NOTES],
             profile: None,
         }
+    }
+
+    /// Forgets what was heard, while no audio comes in.
+    fn quiet(&mut self) {
+        self.levels = [0.0; NOTES];
+        self.profile = None;
     }
 
     fn push(&mut self, sample: f32) {
@@ -533,10 +544,6 @@ impl AudioChroma {
             power += value * value;
             *sample = value * window;
         }
-        if (power / WINDOW as f32).sqrt() < SILENCE {
-            self.profile = None;
-            return;
-        }
 
         let mut chroma = [0.0f32; 12];
         for (note, coefficient) in self.coefficients.iter().enumerate() {
@@ -547,7 +554,13 @@ impl AudioChroma {
                 previous = current;
             }
             let magnitude = (previous * previous + before * before - coefficient * previous * before).max(0.0).sqrt();
+            // A Hann-windowed sine of amplitude 1 measures a quarter of the window.
+            self.levels[note] = magnitude * 4.0 / WINDOW as f32;
             chroma[(LOWEST_NOTE + note) % 12] += magnitude;
+        }
+        if (power / WINDOW as f32).sqrt() < SILENCE {
+            self.profile = None;
+            return;
         }
         // Drums and noise lift every pitch class alike: keep what stands out, and sharpen it.
         let mean = chroma.iter().sum::<f32>() / 12.0;
@@ -661,6 +674,19 @@ impl Analyzer {
         self.midi.all_off();
     }
 
+    /// How loud each note from C3 to B6 was in the latest analysis of the audio, as the
+    /// amplitude of a sine (1 is full scale).
+    pub fn levels(&self) -> [f32; NOTES] {
+        self.audio.as_ref().map_or([0.0; NOTES], |audio| audio.levels)
+    }
+
+    /// The MIDI notes from C3 to B6 that sound, one bit each from C3 up.
+    pub fn midi_notes(&self) -> u64 {
+        (0..NOTES)
+            .filter(|&note| self.midi.weight(LOWEST_NOTE + note) > 0.0)
+            .fold(0, |bits, note| bits | 1 << note)
+    }
+
     /// Lets MIDI notes fade while the analysis is off, so they do not hang on.
     pub fn idle(&mut self, dt: f32) {
         self.midi.advance(dt);
@@ -673,21 +699,27 @@ impl Analyzer {
         self.since_note += dt;
         let midi = self.midi.sounding() || self.since_note < MIDI_TIMEOUT;
 
-        let (profile, bass, settle) = if midi {
-            let (profile, bass) = self.midi.profile();
-            self.source = Some(Source::Midi);
-            (Some(profile), bass, MIDI_SETTLE)
-        } else if let Some(audio) = &mut self.audio {
+        // The audio always goes through the note filters, for the spectrogram. Its pitch
+        // classes count when no notes come in.
+        if let Some(audio) = &mut self.audio {
+            if channels.is_empty() {
+                audio.quiet();
+            }
             let samples = channels.first().map_or(0, |channel| channel.as_ref().len());
             let scale = 1.0 / channels.len().max(1) as f32;
             for i in 0..samples {
                 let sum: f32 = channels.iter().map(|channel| channel.as_ref()[i]).sum();
                 audio.push(sum * scale);
             }
-            if audio.profile.is_some() {
-                self.source = Some(Source::Audio);
-            }
-            (audio.profile, None, AUDIO_SETTLE)
+        }
+        let audio_profile = self.audio.as_ref().and_then(|audio| audio.profile);
+        let (profile, bass, settle) = if midi {
+            let (profile, bass) = self.midi.profile();
+            self.source = Some(Source::Midi);
+            (Some(profile), bass, MIDI_SETTLE)
+        } else if audio_profile.is_some() {
+            self.source = Some(Source::Audio);
+            (audio_profile, None, AUDIO_SETTLE)
         } else {
             (None, None, AUDIO_SETTLE)
         };
@@ -871,6 +903,40 @@ mod tests {
         assert_eq!(reading.chord, chord(9, Quality::Minor));
         let reading = play(&mut analyzer, &[53, 57, 60, 65, 69, 72]);
         assert_eq!(reading.chord, chord(5, Quality::Major));
+    }
+
+    #[test]
+    fn measures_each_note_and_forgets_the_audio_when_it_stops() {
+        let sample_rate = 44_100.0;
+        let mut analyzer = Analyzer::default();
+        analyzer.prepare(sample_rate);
+        // A4 (440 Hz) at half scale for a second.
+        let mut block = [0.0f32; 512];
+        let mut time = 0.0f32;
+        let mut reading = Reading::default();
+        for _ in 0..(sample_rate / 512.0) as usize {
+            for sample in &mut block {
+                *sample = 0.5 * (TAU * 440.0 * time).sin();
+                time += 1.0 / sample_rate;
+            }
+            reading = analyzer.process(&[&block[..]], 512.0 / sample_rate);
+        }
+        let levels = analyzer.levels();
+        let a4 = 69 - LOWEST_NOTE;
+        assert!((levels[a4] - 0.5).abs() < 0.1, "{}", levels[a4]);
+        assert!(levels.iter().enumerate().all(|(note, &level)| note == a4 || level < 0.6 * levels[a4]));
+        assert_eq!(reading.source, Some(Source::Audio));
+
+        // No audio channels: what was heard is gone, and holds no chord.
+        analyzer.process::<&[f32]>(&[], 0.01);
+        assert!(analyzer.levels().iter().all(|&level| level == 0.0));
+        assert!(analyzer.audio.as_ref().unwrap().profile.is_none());
+
+        // MIDI notes from C3 up, one bit each; notes outside are left out.
+        analyzer.note_on(48, 1.0);
+        analyzer.note_on(64, 1.0);
+        analyzer.note_on(100, 1.0);
+        assert_eq!(analyzer.midi_notes(), 1 | 1 << 16);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::chords::ChordColors;
 use crate::desktop::DesktopSettings;
 use crate::shared::{SharedState, DEFAULT_MOVE};
 use nih_plug::prelude::*;
@@ -75,12 +76,16 @@ pub enum AudioChannels {
     Left,
     #[name = "Right"]
     Right,
+    /// No audio: the beat comes from the host, and the chords from MIDI notes.
+    #[name = "None"]
+    Off,
 }
 
 impl AudioChannels {
     /// The channels of `input` to listen to. A mono input is the same on every side.
     pub fn pick<C>(self, input: &[C]) -> &[C] {
         match self {
+            AudioChannels::Off => &input[..0],
             _ if input.len() < 2 => input,
             AudioChannels::Both => input,
             AudioChannels::Left => &input[..1],
@@ -123,6 +128,9 @@ pub struct DancerParams {
     /// Notes on the others still pass through.
     #[persist = "midi-channels"]
     pub midi_channels: Arc<AtomicU16>,
+    /// The color of each chord, by its place on the chord wheel.
+    #[persist = "chord-colors"]
+    pub chord_colors: Arc<RwLock<ChordColors>>,
 
     #[id = "move"]
     pub dance_move: IntParam,
@@ -163,6 +171,15 @@ pub struct DancerParams {
     pub background: EnumParam<Background>,
     #[id = "pixel_art"]
     pub pixel_art: BoolParam,
+    /// Chord wheels of the chords heard, the newest in front, over the stage.
+    #[id = "wheel"]
+    pub show_wheel: BoolParam,
+    /// The notes heard over time, with the chords boxed in their colors.
+    #[id = "spectrogram"]
+    pub show_spectrogram: BoolParam,
+    /// The chords' colors light the dancer.
+    #[id = "spotlights"]
+    pub spotlights: BoolParam,
 }
 
 impl DancerParams {
@@ -180,6 +197,7 @@ impl DancerParams {
                 ..DesktopSettings::default()
             })),
             midi_channels: Arc::new(AtomicU16::new(ALL_MIDI_CHANNELS)),
+            chord_colors: Arc::new(RwLock::new(ChordColors::default())),
 
             dance_move: IntParam::new(
                 "Move",
@@ -235,6 +253,9 @@ impl DancerParams {
 
             background: EnumParam::new("Background", Background::Dark).non_automatable(),
             pixel_art: BoolParam::new("Pixel art", false).non_automatable(),
+            show_wheel: BoolParam::new("Chord wheel", false).non_automatable(),
+            show_spectrogram: BoolParam::new("Spectrogram", false).non_automatable(),
+            spotlights: BoolParam::new("Spotlights", false),
         }
     }
 
@@ -243,6 +264,18 @@ impl DancerParams {
             .read()
             .map(|settings| settings.clone())
             .unwrap_or_default()
+    }
+
+    /// Whether anything needs the harmony analysis: following it, or showing it.
+    pub fn harmony_wanted(&self) -> bool {
+        self.follow_harmony.value()
+            || self.show_wheel.value()
+            || self.show_spectrogram.value()
+            || self.spotlights.value()
+    }
+
+    pub fn chord_colors(&self) -> ChordColors {
+        self.chord_colors.read().map(|colors| colors.clone()).unwrap_or_default()
     }
 
     pub fn selected_dancer(&self) -> String {
@@ -268,5 +301,19 @@ mod tests {
         reloaded.deserialize_fields(&saved);
         assert_eq!(reloaded.midi_channels.load(Ordering::Relaxed), 1 << 9);
         assert!(has_midi_channel(1 << 9, 9) && !has_midi_channel(1 << 9, 0));
+    }
+
+    #[test]
+    fn the_chord_colors_are_saved_with_the_project() {
+        let params = DancerParams::new(Arc::new(SharedState::default()));
+        let mut colors = ChordColors::default();
+        colors.places[3] = [1, 2, 3];
+        *params.chord_colors.write().unwrap() = colors.clone();
+        let saved = params.serialize_fields();
+
+        let reloaded = DancerParams::new(Arc::new(SharedState::default()));
+        assert_eq!(reloaded.chord_colors(), ChordColors::default());
+        reloaded.deserialize_fields(&saved);
+        assert_eq!(reloaded.chord_colors(), colors);
     }
 }
