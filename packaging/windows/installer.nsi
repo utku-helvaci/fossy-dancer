@@ -3,8 +3,8 @@
 ; the plugin in a DAW and where dancers go, and can start the app, which opens its own guide. Build
 ; it with NSIS 3 (on Linux, the nsis package) from an unpacked Windows release archive:
 ;
-;   makensis -DVERSION=0.7.0 -DSOURCE=path/to/fossy-dancer-0.7.0-windows-x86_64 \
-;     -DOUTFILE=path/to/fossy-dancer-0.7.0-windows-x86_64-setup.exe packaging/windows/installer.nsi
+;   makensis -DVERSION=0.8.0 -DSOURCE=path/to/fossy-dancer-0.8.0-windows-x86_64 \
+;     -DOUTFILE=path/to/fossy-dancer-0.8.0-windows-x86_64-setup.exe packaging/windows/installer.nsi
 ;
 ; scripts/package.sh windows-installer does that.
 

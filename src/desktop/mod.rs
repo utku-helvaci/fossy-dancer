@@ -37,6 +37,10 @@ pub struct DesktopSettings {
     pub position: Option<(i32, i32)>,
     /// The window's size in logical pixels.
     pub size: (u32, u32),
+    /// The dancer stands on the podium chosen in the editor.
+    pub podium: bool,
+    /// Spotlights in the colors of the chords heard shine on the dancer.
+    pub spotlights: bool,
 }
 
 impl Default for DesktopSettings {
@@ -47,6 +51,8 @@ impl Default for DesktopSettings {
             click_through: false,
             position: None,
             size: DEFAULT_SIZE,
+            podium: false,
+            spotlights: false,
         }
     }
 }
@@ -118,6 +124,10 @@ pub enum Report {
     Resized { width: u32, height: u32 },
     AlwaysOnTop(bool),
     ClickThrough(bool),
+    /// The user turned the podium on or off.
+    Podium(bool),
+    /// The user turned the spotlights on or off.
+    Spotlights(bool),
     /// The user closed the window.
     Closed,
     /// Something to show the user, such as a dancer that did not load. Empty clears it.
@@ -134,6 +144,11 @@ mod tests {
             view: ViewSettings {
                 dancer: String::from("Seed-san.vrm"),
                 active_move: 3,
+                podium: Some(String::from("Neon stage/scene.gltf")),
+                lights: Some(vec![crate::lights::ChordLight {
+                    color: [255, 90, 170],
+                    age: 1.5,
+                }]),
                 ..ViewSettings::default()
             },
             transport: WireTransport {
@@ -156,7 +171,11 @@ mod tests {
         assert_eq!(partial.view.dancer, "x");
         assert_eq!(partial.view.size, ViewSettings::default().size);
 
-        for report in [Report::Moved { x: -5, y: 20 }, Report::Closed, Report::Status(String::from("hi"))] {
+        // A desktop dancer from before podiums stays as it was.
+        assert_eq!(partial.view.podium, None);
+        assert_eq!(partial.view.lights, None);
+
+        for report in [Report::Moved { x: -5, y: 20 }, Report::Closed, Report::Status(String::from("hi")), Report::Podium(true), Report::Spotlights(false)] {
             let line = serde_json::to_string(&report).unwrap();
             assert_eq!(serde_json::from_str::<Report>(&line).unwrap(), report);
         }

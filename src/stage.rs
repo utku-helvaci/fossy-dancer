@@ -4,14 +4,17 @@
 
 use crate::harmony::Mood;
 use crate::catalog::{self, DancerEntry, Kind};
+use crate::lights::{self, ChordLight, StageLights};
 use crate::params::{Background, DancerParams, StoppedMode};
+use crate::podium::Podium;
 use crate::sheet::{self, DecodedSheet, FRAMES_PER_ROW};
 use crate::shared::{SharedState, TransportSnapshot};
 use crate::vrm::dance::{self, Timing};
 use crate::vrm::motion::Motion;
-use crate::vrm::performer::Performer;
-use crate::vrm::render::{self, Placement, Renderer, Spotlights};
+use crate::vrm::performer::{Frame, Marks, Performer};
+use crate::vrm::render::{self, Placement, Renderer};
 use crate::vrm::Model;
+use glam::Vec3;
 use nih_plug_egui::egui::{
     self, epaint::Vertex, pos2, vec2, Align2, Color32, FontId, ImageData, Mesh, Painter, Pos2,
     Rect, Shape, TextureFilter, TextureHandle, TextureId, TextureOptions,
@@ -35,6 +38,11 @@ const LIVE_NOTE_BEATS: f64 = 2.0;
 const HELD_NOTE_LIMIT: Duration = Duration::from_secs(30);
 /// Space kept free around the dancer, in points.
 const MARGIN: f32 = 12.0;
+/// How much of a sprite sheet cell's height the dancer in it takes, for sizing podiums and
+/// spotlights to it.
+const SPRITE_FIGURE: f32 = 0.9;
+/// How far from the middle spotlight beams land without a podium, in dancer heights.
+const OPEN_STAGE_REACH: f32 = 0.5;
 
 /// Everything about the dancer that can change from frame to frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,9 +62,11 @@ pub struct ViewSettings {
     pub offset: (f32, f32),
     /// The feel of the chord that plays, when moves follow the harmony. Tints 3D faces.
     pub mood: Mood,
-    /// Colored lights on 3D dancers, set by the editor. The desktop dancer goes without.
-    #[serde(skip)]
-    pub spotlights: Spotlights,
+    /// The podium the dancer stands on, if any: [`crate::podium::BUILTIN_PODIUM`] or the id of a
+    /// podium file.
+    pub podium: Option<String>,
+    /// Spotlights in the colors of the chords heard (newest first), if the stage has them.
+    pub lights: Option<Vec<ChordLight>>,
 }
 
 impl Default for ViewSettings {
@@ -74,7 +84,8 @@ impl Default for ViewSettings {
             pixel_art: false,
             offset: (0.0, 0.0),
             mood: Mood::Neutral,
-            spotlights: Spotlights::default(),
+            podium: None,
+            lights: None,
         }
     }
 }
@@ -98,7 +109,8 @@ impl ViewSettings {
             } else {
                 Mood::Neutral
             },
-            spotlights: Spotlights::default(),
+            podium: None,
+            lights: None,
         }
     }
 }
@@ -181,6 +193,31 @@ struct Loading {
     result: Arc<Mutex<Option<Result<Loaded, String>>>>,
 }
 
+/// The podium on show, with what draws it.
+struct ShownPodium {
+    podium: Arc<Podium>,
+    renderer: Arc<Mutex<Renderer>>,
+    /// Its rest pose, placed on the stage.
+    frame: Arc<Frame>,
+}
+
+impl ShownPodium {
+    fn new(podium: Podium) -> Self {
+        let frame = Arc::new(podium.model.rest_frame(podium.to_stage));
+        Self {
+            renderer: Arc::new(Mutex::new(Renderer::new(podium.model.clone()))),
+            podium: Arc::new(podium),
+            frame,
+        }
+    }
+}
+
+/// A podium being loaded on a background thread.
+struct PodiumLoading {
+    id: String,
+    result: Arc<Mutex<Option<Result<Podium, String>>>>,
+}
+
 pub struct DancerView {
     /// The built-in dancer followed by the dancers found on disk.
     catalog: Vec<DancerEntry>,
@@ -195,6 +232,13 @@ pub struct DancerView {
     last_frame: Option<Instant>,
     /// Renderers of models no longer shown, whose GPU resources are freed during the next paint.
     retired: Arc<Mutex<Vec<Renderer>>>,
+    podium: Option<ShownPodium>,
+    podium_loading: Option<PodiumLoading>,
+    /// The podium that could not be loaded, and why.
+    podium_failed: Option<(String, String)>,
+    lights: StageLights,
+    /// Where the 3D dancer's hands and feet were in the last frame, on the stage as drawn.
+    marks: Option<Marks>,
 }
 
 impl Default for DancerView {
@@ -216,6 +260,11 @@ impl DancerView {
             was_held: false,
             last_frame: None,
             retired: Arc::new(Mutex::new(Vec::new())),
+            podium: None,
+            podium_loading: None,
+            podium_failed: None,
+            lights: StageLights::default(),
+            marks: None,
         }
     }
 
@@ -229,6 +278,9 @@ impl DancerView {
             }
             None => {}
         }
+        if let Some(podium) = &mut self.podium {
+            podium.renderer = Arc::new(Mutex::new(Renderer::new(podium.podium.model.clone())));
+        }
         // Their resources went away with the old context.
         self.retired = Arc::new(Mutex::new(Vec::new()));
         self.clock = DanceClock::default();
@@ -238,6 +290,8 @@ impl DancerView {
     /// Looks for dancers again, and for motions, which a 3D dancer on show then loads anew.
     pub fn rescan(&mut self) {
         self.catalog = catalog::scan();
+        // A podium that was missing may be there now.
+        self.podium_failed = None;
         if let Some(shown @ Shown::Model { .. }) = &self.shown {
             let id = shown.id().to_owned();
             if let Some(entry) = self.catalog.iter().find(|entry| entry.id == id).cloned() {
@@ -246,17 +300,14 @@ impl DancerView {
         }
     }
 
-    /// Whether the dancer on show is a 3D model.
-    pub fn shows_model(&self) -> bool {
-        matches!(self.shown, Some(Shown::Model { .. }))
-    }
-
     pub fn catalog(&self) -> &[DancerEntry] {
         &self.catalog
     }
 
     pub fn status(&self) -> Option<&str> {
-        self.status.as_deref()
+        self.status
+            .as_deref()
+            .or(self.podium_failed.as_ref().map(|(_, problem)| problem.as_str()))
     }
 
     pub fn set_status(&mut self, status: Option<String>) {
@@ -384,6 +435,78 @@ impl DancerView {
         }
     }
 
+    /// Shows the podium `wanted`, loading it on a background thread first, or none.
+    fn sync_podium(&mut self, wanted: Option<&str>) {
+        let finished = self.podium_loading.as_ref().and_then(|loading| {
+            let result = loading.result.try_lock().ok()?.take()?;
+            Some((loading.id.clone(), result))
+        });
+        if let Some((id, result)) = finished {
+            self.podium_loading = None;
+            match result {
+                Ok(podium) => {
+                    self.retire_podium();
+                    // The built-in podium may stand in for one that failed: keep saying why.
+                    if podium.id != crate::podium::BUILTIN_PODIUM {
+                        self.podium_failed = None;
+                    }
+                    self.podium = Some(ShownPodium::new(podium));
+                }
+                Err(err) if id != crate::podium::BUILTIN_PODIUM => {
+                    self.podium_failed = Some((id, format!("{err}. Showing the built-in podium instead.")));
+                }
+                Err(err) => self.podium_failed = Some((id, err)),
+            }
+        }
+
+        let Some(wanted) = wanted else {
+            self.retire_podium();
+            self.podium_failed = None;
+            return;
+        };
+        let failed = self.podium_failed.as_ref().is_some_and(|(id, _)| id == wanted);
+        if self.podium_failed.as_ref().is_some_and(|(id, _)| id != wanted) {
+            self.podium_failed = None;
+        }
+        // A podium that could not be loaded gives way to the built-in one.
+        let target = if failed { crate::podium::BUILTIN_PODIUM } else { wanted };
+        let shown = self.podium.as_ref().is_some_and(|shown| shown.podium.id == target);
+        let pending = self.podium_loading.as_ref().is_some_and(|loading| loading.id == target);
+        if shown || pending || (failed && target == wanted) {
+            return;
+        }
+        let result = Arc::new(Mutex::new(None));
+        let slot = result.clone();
+        let id = target.to_owned();
+        let spawned = std::thread::Builder::new()
+            .name(String::from("fossy-dancer-podium-loader"))
+            .spawn(move || {
+                let loaded = Podium::load(&id);
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(loaded);
+                }
+            });
+        match spawned {
+            Ok(_) => {
+                self.podium_loading = Some(PodiumLoading {
+                    id: target.to_owned(),
+                    result,
+                })
+            }
+            Err(err) => self.podium_failed = Some((target.to_owned(), format!("Could not start loading the podium: {err}"))),
+        }
+    }
+
+    fn retire_podium(&mut self) {
+        if let Some(shown) = self.podium.take() {
+            if let Ok(renderer) = Arc::try_unwrap(shown.renderer) {
+                if let (Ok(renderer), Ok(mut retired)) = (renderer.into_inner(), self.retired.lock()) {
+                    retired.push(renderer);
+                }
+            }
+        }
+    }
+
     fn retire_model(&mut self) {
         if let Some(Shown::Model { renderer, .. }) = self.shown.take() {
             if let Ok(renderer) = Arc::try_unwrap(renderer) {
@@ -446,8 +569,9 @@ impl DancerView {
         }
     }
 
-    /// Draws the dancer into `rect`. `held` plays the held row; `text_color` is for messages.
-    /// Returns the rectangle the dancer occupies.
+    /// Draws the dancer into `rect`, on its podium and under its spotlights if it has them.
+    /// `held` plays the held row; `text_color` is for messages. Returns the rectangle the dancer
+    /// occupies.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -459,15 +583,34 @@ impl DancerView {
         text_color: Color32,
         now: Instant,
     ) -> Option<Rect> {
+        self.draw_layered(painter, rect, settings, transport, held, text_color, now, &mut |_: &Painter| {})
+    }
+
+    /// Like [`DancerView::draw`], with `between` drawing over the podium and the spotlight beams
+    /// but under the dancer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_layered(
+        &mut self,
+        painter: &Painter,
+        rect: Rect,
+        settings: &ViewSettings,
+        transport: TransportSnapshot,
+        held: bool,
+        text_color: Color32,
+        now: Instant,
+        between: &mut dyn FnMut(&Painter),
+    ) -> Option<Rect> {
         let (beat, dancing) = self.clock.tick(transport, settings.when_stopped, now);
         let dt = self
             .last_frame
             .map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f32());
         self.last_frame = Some(now);
         self.free_retired(painter, rect);
+        self.sync_podium(settings.podium.as_deref());
 
         self.ensure_textures(painter.ctx(), settings.pixel_art);
         let Some(shown) = &self.shown else {
+            between(painter);
             let text = if self.loading.is_some() { "Loading…" } else { "No dancer" };
             painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), text_color);
             return None;
@@ -491,25 +634,70 @@ impl DancerView {
             .row(wanted, cycle as i64, wait_for_row_end)
             .min(shown.row_count() - 1);
 
-        // The cell to fit into the stage, and where its floor is (a fraction of its height).
-        let (cell, floor) = match shown {
+        // The cell to fit into the stage, where its floor is and how much of it the dancer takes
+        // (fractions of its height).
+        let framing = render::framing();
+        let (cell, floor, figure) = match shown {
             Shown::Sheet { sheet, .. } => {
                 let [width, height] = sheet.rows[row].frames[0].size.map(|side| side as f32);
-                (vec2(width, height), 1.0)
+                (vec2(width, height), 1.0, SPRITE_FIGURE)
             }
-            Shown::Model { .. } => {
-                let framing = render::framing();
-                (vec2(framing.aspect, 1.0), framing.floor)
-            }
+            Shown::Model { .. } => (vec2(framing.aspect, 1.0), framing.floor, framing.figure),
         };
-        let layout = Layout::new(rect, cell, floor, settings, painter.ctx().pixels_per_point());
+        let podium = self.podium.as_ref().filter(|_| settings.podium.is_some());
+        let room = podium.map(|shown| PodiumRoom::of(&shown.podium, cell, floor, figure));
+        let layout = Layout::new(rect, cell, floor, settings, painter.ctx().pixels_per_point(), room);
+        let stage = stage_box(layout.body, floor, figure);
+
+        let rig = settings.lights.as_deref().map(|chords| {
+            let reach = podium.map_or(OPEN_STAGE_REACH, |shown| shown.podium.radius() * 0.85);
+            self.lights.update(chords, beat, dancing, self.marks, reach, dt)
+        });
+
+        // The podium, lit by the spotlights, with a soft shadow under the dancer's feet.
+        if let Some(shown) = podium {
+            let (min, max) = shown.podium.bounds;
+            let corners = (0..8).filter_map(|corner| {
+                let pick = |bit: usize, low: f32, high: f32| if corner & bit == 0 { low } else { high };
+                render::project(stage, Vec3::new(pick(1, min.x, max.x), pick(2, min.y, max.y), pick(4, min.z, max.z)))
+            });
+            if let Some(canvas) = lights::bounding(corners) {
+                let mut placement = Placement::new(stage);
+                placement.canvas = Some(canvas.expand(2.0));
+                placement.framed_height = Some(1.0);
+                placement.pixel_art = settings.pixel_art;
+                if let Some(rig) = &rig {
+                    placement.spotlights = rig.spotlights();
+                    placement.glow = Some(rig.glow);
+                }
+                let (renderer, frame) = (shown.renderer.clone(), shown.frame.clone());
+                if let Some(error) = renderer.lock().ok().and_then(|renderer| renderer.error().map(str::to_owned)) {
+                    self.podium_failed = Some((shown.podium.id.clone(), error));
+                }
+                painter.add(egui::PaintCallback {
+                    rect,
+                    callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+                        if let Ok(mut renderer) = renderer.lock() {
+                            renderer.paint(painter.gl(), &info, &frame, &placement);
+                        }
+                    })),
+                });
+            }
+            draw_shadow(painter, stage);
+        }
+        if let Some(rig) = &rig {
+            rig.draw_beams(painter, stage, rect, podium.is_none());
+        }
+        between(painter);
 
         let drawn = match self.shown.as_mut().expect("checked above") {
             Shown::Sheet { textures, .. } => {
                 let frame_position = (position - cycle) * FRAMES_PER_ROW as f64;
                 let frame = (frame_position as usize).min(FRAMES_PER_ROW - 1);
                 let between = frame_position.fract() as f32;
-                draw_sheet(painter, &layout, &textures[row], frame, between, settings);
+                let light = rig.as_ref().map(lights::Rig::light_on_dancer);
+                draw_sheet(painter, &layout, &textures[row], frame, between, settings, light);
+                self.marks = None;
                 layout.body
             }
             Shown::Model { performer, renderer, .. } => {
@@ -522,13 +710,23 @@ impl DancerView {
                 if let Some(error) = renderer.lock().ok().and_then(|renderer| renderer.error().map(str::to_owned)) {
                     self.status = Some(error);
                 }
-                let placement = Placement {
-                    body: layout.body,
-                    reflection: layout.reflection.map(|reflection| (reflection, REFLECTION_DEPTH, 0.6 * settings.reflect)),
-                    mirror: settings.mirror,
-                    pixel_art: settings.pixel_art,
-                    spotlights: settings.spotlights,
-                };
+                // The marks on the stage as drawn: in dancer heights, and mirrored with the picture.
+                let height = performer.model().bounds.1.y.max(0.3);
+                let side = if settings.mirror { -1.0 } else { 1.0 };
+                let on_stage = |point: Vec3| Vec3::new(point.x * side, point.y, point.z) / height;
+                self.marks = frame.marks.map(|marks| Marks {
+                    hips: on_stage(marks.hips),
+                    head: on_stage(marks.head),
+                    hands: marks.hands.map(on_stage),
+                    feet: marks.feet.map(on_stage),
+                });
+                let mut placement = Placement::new(layout.body);
+                placement.reflection = layout.reflection.map(|reflection| (reflection, REFLECTION_DEPTH, 0.6 * settings.reflect));
+                placement.mirror = settings.mirror;
+                placement.pixel_art = settings.pixel_art;
+                if let Some(rig) = &rig {
+                    placement.spotlights = rig.spotlights();
+                }
                 let renderer = renderer.clone();
                 painter.add(egui::PaintCallback {
                     rect,
@@ -542,7 +740,7 @@ impl DancerView {
             }
         };
 
-        if self.loading.is_some() {
+        if self.loading.is_some() || self.podium_loading.is_some() {
             painter.text(
                 rect.left_bottom() + vec2(8.0, -8.0),
                 Align2::LEFT_BOTTOM,
@@ -593,6 +791,61 @@ fn load_motions() -> (Arc<[Motion]>, Option<String>) {
     (Arc::from(motions), problem)
 }
 
+/// The room a podium takes, in units of the dancer's cell's height: below the dancer's feet, and
+/// across.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PodiumRoom {
+    below: f32,
+    width: f32,
+}
+
+impl PodiumRoom {
+    fn of(podium: &Podium, cell: egui::Vec2, floor: f32, figure: f32) -> Self {
+        let body = Rect::from_min_size(Pos2::ZERO, vec2(cell.x / cell.y, 1.0));
+        let stage = stage_box(body, floor, figure);
+        let (min, max) = podium.bounds;
+        let corners = (0..8).filter_map(|corner| {
+            let pick = |bit: usize, low: f32, high: f32| if corner & bit == 0 { low } else { high };
+            render::project(stage, Vec3::new(pick(1, min.x, max.x), pick(2, min.y, max.y), pick(4, min.z, max.z)))
+        });
+        let around = lights::bounding(corners).unwrap_or(Rect::NOTHING);
+        Self {
+            below: (around.bottom() - floor).max(0.0),
+            width: 2.0 * (around.right() - body.center().x).max(body.center().x - around.left()).max(0.0),
+        }
+    }
+}
+
+/// The box the stage's camera frames, on screen, for a dancer drawn in `body` with its feet
+/// `floor` of the way down and its height `figure` of the box's: a 3D dancer's own box, and for a
+/// flat dancer one as a 3D dancer's of its height would be.
+fn stage_box(body: Rect, floor: f32, figure: f32) -> Rect {
+    let framing = render::framing();
+    let height = body.height() * figure / framing.figure;
+    let floor_y = body.top() + body.height() * floor;
+    Rect::from_min_size(
+        pos2(body.center().x - height * framing.aspect / 2.0, floor_y - height * framing.floor),
+        vec2(height * framing.aspect, height),
+    )
+}
+
+/// A soft shadow on the podium around the dancer's feet.
+fn draw_shadow(painter: &Painter, stage: Rect) {
+    let Some(center) = render::project(stage, Vec3::ZERO) else {
+        return;
+    };
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(center, Color32::from_black_alpha(110));
+    let steps = 32;
+    for step in 0..steps {
+        let angle = step as f32 / steps as f32 * std::f32::consts::TAU;
+        let point = render::project(stage, Vec3::new(angle.cos() * 0.2, 0.0, angle.sin() * 0.2)).unwrap_or(center);
+        mesh.colored_vertex(point, Color32::TRANSPARENT);
+        mesh.add_triangle(0, 1 + step, 1 + (step + 1) % steps);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
 /// Where the dancer and its reflection go.
 struct Layout {
     body: Rect,
@@ -603,13 +856,26 @@ struct Layout {
 
 impl Layout {
     /// Fits a cell of size `cell` whose floor is `floor` of its height down, plus room for the
-    /// reflection, into `rect`.
-    fn new(rect: Rect, cell: egui::Vec2, floor: f32, settings: &ViewSettings, pixels_per_point: f32) -> Self {
-        let depth = if settings.reflect > 0.0 { REFLECTION_DEPTH } else { 0.0 };
+    /// reflection or the podium, into `rect`.
+    fn new(
+        rect: Rect,
+        cell: egui::Vec2,
+        floor: f32,
+        settings: &ViewSettings,
+        pixels_per_point: f32,
+        podium: Option<PodiumRoom>,
+    ) -> Self {
+        // A dancer on a podium has no floor to be reflected in.
+        let depth = if settings.reflect > 0.0 && podium.is_none() { REFLECTION_DEPTH } else { 0.0 };
         // Heights in units of the cell height: above the floor, and below it.
-        let below = if depth > 0.0 { depth } else { 1.0 - floor };
+        let below = match podium {
+            Some(podium) => podium.below.max(1.0 - floor),
+            None if depth > 0.0 => depth,
+            None => 1.0 - floor,
+        };
+        let width = podium.map_or(cell.x, |podium| cell.x.max(podium.width * cell.y));
         let room = rect.shrink(MARGIN);
-        let mut scale = (room.width() / cell.x).min(room.height() / (cell.y * (floor + below))) * settings.size;
+        let mut scale = (room.width() / width).min(room.height() / (cell.y * (floor + below))) * settings.size;
         if settings.pixel_art && scale >= 1.0 && floor >= 1.0 {
             scale = scale.floor();
         }
@@ -641,6 +907,7 @@ fn draw_sheet(
     frame: usize,
     between: f32,
     settings: &ViewSettings,
+    light: Option<Color32>,
 ) {
     let next_frame = (frame + 1) % FRAMES_PER_ROW;
     let uv = if settings.mirror {
@@ -665,6 +932,10 @@ fn draw_sheet(
     if fade_in > 0.0 {
         let tint = Color32::WHITE.gamma_multiply(fade_in);
         painter.add(quad(textures[next_frame].id(), layout.body, uv, tint, tint));
+    }
+    // Spotlights: their color added where the dancer is drawn, and nowhere else.
+    if let Some(light) = light.filter(|light| *light != Color32::TRANSPARENT) {
+        painter.add(quad(textures[frame].id(), layout.body, uv, light, light));
     }
 }
 
@@ -871,6 +1142,24 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_podium_gives_way_to_the_built_in_one() {
+        let mut view = DancerView::new();
+        let started = Instant::now();
+        while view.podium.is_none() || view.podium_loading.is_some() {
+            view.sync_podium(Some("Not here/scene.gltf"));
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(view.podium.as_ref().unwrap().podium.id, crate::podium::BUILTIN_PODIUM);
+        assert!(view.status().unwrap().contains("Showing the built-in podium instead"), "{:?}", view.status());
+        // Choosing the built-in podium itself clears the message; no podium clears everything.
+        view.sync_podium(Some(crate::podium::BUILTIN_PODIUM));
+        assert_eq!(view.status(), None);
+        view.sync_podium(None);
+        assert!(view.podium.is_none());
+    }
+
+    #[test]
     fn the_layout_keeps_sheets_standing_on_the_floor() {
         let settings = ViewSettings {
             reflect: 0.5,
@@ -878,15 +1167,186 @@ mod tests {
             ..ViewSettings::default()
         };
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0));
-        let layout = Layout::new(rect, vec2(100.0, 120.0), 1.0, &settings, 1.0);
+        let layout = Layout::new(rect, vec2(100.0, 120.0), 1.0, &settings, 1.0, None);
         let reflection = layout.reflection.unwrap();
         assert_eq!(layout.body.bottom(), reflection.top());
         assert!((reflection.height() - layout.body.height() * REFLECTION_DEPTH).abs() < 1.0);
         assert!(rect.contains_rect(layout.body.union(reflection)));
 
         // A model's floor sits above the bottom of its image, and the reflection starts there.
-        let layout = Layout::new(rect, vec2(0.8, 1.0), 0.9, &settings, 1.0);
+        let layout = Layout::new(rect, vec2(0.8, 1.0), 0.9, &settings, 1.0, None);
         let reflection = layout.reflection.unwrap();
         assert!((layout.body.top() + layout.body.height() * 0.9 - reflection.top()).abs() < 1e-3);
+    }
+}
+
+/// Renders the stage with a podium and spotlights without a window, through EGL, and writes
+/// `target/podium-stage.png`: the desktop dancer over a stand-in wallpaper on top, the editor's
+/// stage below, a few beats apart while Dm7, G7, C and Esus4 come in. Run it with
+/// `cargo test --release --lib podium_snapshot -- --ignored`. `FOSSY_SNAPSHOT_MODEL` picks the
+/// dancer (a model file, or `builtin`), `FOSSY_SNAPSHOT_PODIUM` a podium file (or `none`), and
+/// `FOSSY_SNAPSHOT_LIGHTS=0` turns the spotlights off.
+#[cfg(all(test, not(target_os = "macos")))]
+mod snapshot {
+    use super::*;
+    use crate::chords::ChordColors;
+    use crate::harmony::{Chord, Quality};
+    use crate::vrm::snapshot::Headless;
+    use egui_glow::glow::{self, HasContext};
+    use image::{Rgba, RgbaImage};
+    use std::path::{Path, PathBuf};
+
+    /// Splits a file into the folder to search and the id it gets there.
+    fn folder_and_id(path: &str) -> (PathBuf, String) {
+        let path = PathBuf::from(path);
+        let id = path.file_name().unwrap().to_string_lossy().into_owned();
+        (path.parent().unwrap().to_path_buf(), id)
+    }
+
+    #[test]
+    #[ignore]
+    fn podium_snapshot() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let model = std::env::var("FOSSY_SNAPSHOT_MODEL")
+            .unwrap_or_else(|_| root.join("assets/vrm/Seed-san.vrm").display().to_string());
+        let dancer = if model == "builtin" {
+            String::from(crate::params::BUILTIN_DANCER)
+        } else {
+            let (dir, id) = folder_and_id(&model);
+            std::env::set_var("FOSSY_DANCER_PATH", dir);
+            id
+        };
+        let podium = match std::env::var("FOSSY_SNAPSHOT_PODIUM") {
+            Ok(none) if none == "none" => None,
+            Ok(path) => {
+                let (dir, id) = folder_and_id(&path);
+                std::env::set_var("FOSSY_PODIUM_PATH", dir);
+                Some(id)
+            }
+            Err(_) => Some(String::from(crate::podium::BUILTIN_PODIUM)),
+        };
+        let lights = std::env::var("FOSSY_SNAPSHOT_LIGHTS").map_or(true, |value| value != "0");
+
+        let headless = Headless::new();
+        let gl = Arc::new(headless.gl());
+        let (width, height) = (300u32, 400u32);
+        unsafe {
+            let framebuffer = gl.create_framebuffer().unwrap();
+            let color = gl.create_renderbuffer().unwrap();
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
+            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, width as i32, height as i32);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
+        }
+        let mut painter = egui_glow::Painter::new(gl.clone(), "", None, false).unwrap();
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width as f32, height as f32))),
+            ..Default::default()
+        };
+
+        // Dm7, G7, C and Esus4, one every two beats from beat 2; pictures as they come in.
+        let colors = ChordColors::default();
+        let progression = [(2, Quality::Minor7), (7, Quality::Dominant7), (0, Quality::Major), (4, Quality::Suspended)];
+        let captures = [3.0, 6.1, 8.3, 11.0];
+        let mut sheet = RgbaImage::new(width * captures.len() as u32, height * 2);
+
+        for (row, desktop) in [true, false].into_iter().enumerate() {
+            let mut view = DancerView::new();
+            view.rescan();
+            let started = Instant::now();
+            while view.update(&dancer).is_none() {
+                assert!(started.elapsed() < Duration::from_secs(60), "{:?}", view.status());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let mut settings = ViewSettings {
+                dancer: dancer.clone(),
+                active_move: 3,
+                reflect: 0.3,
+                size: 0.95,
+                podium: podium.clone(),
+                ..ViewSettings::default()
+            };
+            let start = Instant::now();
+            let mut capture = 0;
+            // 120 BPM at 60 frames a second: 30 frames a beat.
+            for frame in 0..=(12 * 30) {
+                let beat = f64::from(frame) / 30.0;
+                let now = start + Duration::from_secs_f64(beat / 2.0);
+                let mut heard: Vec<ChordLight> = progression
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, &(root, quality))| {
+                        let at = 2.0 + 2.0 * index as f64;
+                        (beat >= at).then(|| ChordLight {
+                            color: colors.light(Chord { root, quality }),
+                            age: ((beat - at) / 2.0) as f32,
+                        })
+                    })
+                    .collect();
+                heard.reverse();
+                settings.lights = lights.then_some(heard);
+                let transport = TransportSnapshot {
+                    beat,
+                    tempo: 120.0,
+                    playing: true,
+                    age: Some(Duration::ZERO),
+                    notes_held: false,
+                    note_age: None,
+                };
+                let output = ctx.run(input(), |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        let rect = ui.max_rect();
+                        if !desktop {
+                            ui.painter().rect_filled(rect, 0.0, background_color(Background::Dark));
+                        }
+                        view.draw(ui.painter(), rect, &settings, transport, false, Color32::WHITE, now);
+                    });
+                });
+                // Wait for the podium before the music starts.
+                if frame == 0 && podium.is_some() {
+                    let started = Instant::now();
+                    while view.podium.is_none() {
+                        assert!(started.elapsed() < Duration::from_secs(60), "{:?}", view.status());
+                        std::thread::sleep(Duration::from_millis(20));
+                        view.sync_podium(podium.as_deref());
+                    }
+                }
+                let wanted = capture < captures.len() && beat >= captures[capture];
+                let primitives = if wanted { ctx.tessellate(output.shapes, output.pixels_per_point) } else { Vec::new() };
+                unsafe {
+                    gl.viewport(0, 0, width as i32, height as i32);
+                    gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                    gl.clear(glow::COLOR_BUFFER_BIT);
+                }
+                painter.paint_and_update_textures([width, height], output.pixels_per_point, &primitives, &output.textures_delta);
+                if !wanted {
+                    continue;
+                }
+                let mut pixels = vec![0u8; (width * height * 4) as usize];
+                unsafe {
+                    gl.read_pixels(0, 0, width as i32, height as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
+                }
+                for (y, line) in pixels.chunks_exact((width * 4) as usize).enumerate() {
+                    for (x, pixel) in line.chunks_exact(4).enumerate() {
+                        let (sx, sy) = (x as u32, height - 1 - y as u32);
+                        // The desktop: what a compositor shows over a wallpaper, light added.
+                        let wallpaper = [40 + sx * 50 / width, 70 + sy * 60 / height, 110 + sx * 40 / width];
+                        let shown: [u8; 3] = std::array::from_fn(|channel| {
+                            let under = wallpaper[channel] as f32 * (1.0 - f32::from(pixel[3]) / 255.0);
+                            (f32::from(pixel[channel]) + under).min(255.0) as u8
+                        });
+                        sheet.put_pixel(capture as u32 * width + sx, row as u32 * height + sy, Rgba([shown[0], shown[1], shown[2], 255]));
+                    }
+                }
+                capture += 1;
+            }
+            assert!(view.status().is_none(), "{:?}", view.status());
+        }
+        let out = root.join("target/podium-stage.png");
+        sheet.save(&out).unwrap();
+        eprintln!("wrote {}", out.display());
+        painter.destroy();
+        drop(headless);
     }
 }

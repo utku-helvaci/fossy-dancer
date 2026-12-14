@@ -2,6 +2,7 @@
 //! spring bones and makes it blink. The result is what the renderer needs for one frame.
 
 use super::dance::{self, Face, Timing};
+use super::humanoid::Bone;
 use super::model::{BlinkOverride, Model, Preset};
 use super::motion::Motion;
 use super::rig::{Pose, Rig};
@@ -24,6 +25,18 @@ pub struct Frame {
     pub joints: Vec<Vec<Mat4>>,
     /// For each mesh instance, its morph target weights.
     pub weights: Vec<Vec<f32>>,
+    /// Where the dancer's hips, head, hands and feet are, for a dancer.
+    pub marks: Option<Marks>,
+}
+
+/// Where some of a dancer's body is, in the model's space (y up, facing +z).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Marks {
+    pub hips: Vec3,
+    pub head: Vec3,
+    /// Left, then right.
+    pub hands: [Vec3; 2],
+    pub feet: [Vec3; 2],
 }
 
 pub struct Performer {
@@ -172,7 +185,25 @@ impl Performer {
             .collect();
         let blink = self.blink().max(face.blink);
         let weights = self.morph_weights(&face, blink);
-        Frame { joints, weights }
+        let humanoid = &self.model.humanoid;
+        let at = |bone: Bone| humanoid.node(bone).and_then(|node| world.get(node)).map(|matrix| matrix.w_axis.truncate());
+        let marks = match (
+            at(Bone::Hips),
+            at(Bone::Head),
+            at(Bone::LeftHand),
+            at(Bone::RightHand),
+            at(Bone::LeftFoot),
+            at(Bone::RightFoot),
+        ) {
+            (Some(hips), Some(head), Some(left_hand), Some(right_hand), Some(left_foot), Some(right_foot)) => Some(Marks {
+                hips,
+                head,
+                hands: [left_hand, right_hand],
+                feet: [left_foot, right_foot],
+            }),
+            _ => None,
+        };
+        Frame { joints, weights, marks }
     }
 
     /// How closed the eyes are for blinking, 0 to 1.

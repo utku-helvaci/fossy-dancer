@@ -1,12 +1,11 @@
-//! The editor's views of the harmony: a stack of chord wheels for the chords heard, a
-//! spectrogram with each chord boxed in its color, and spotlights in the chords' colors that
-//! light the dancer.
+//! The editor's views of the harmony: a stack of chord wheels for the chords heard and a
+//! spectrogram with each chord boxed in its color. The chords heard also color the stage's
+//! spotlights (see [`crate::lights`]).
 
 use crate::chords::{self, ChordColors, Ring};
 use crate::harmony::{Chord, Key, Reading, LOWEST_NOTE, NOTES};
 use crate::shared::{Column, Spectrum, SPECTRUM_COLUMNS};
-use crate::vrm::render::{Spotlights, MAX_SPOTLIGHTS};
-use glam::Vec3;
+use crate::lights::{ChordLight, LAMPS};
 use nih_plug_egui::egui::{
     pos2, vec2, Align2, Color32, ColorImage, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureHandle,
     TextureOptions, Vec2,
@@ -57,6 +56,19 @@ impl ChordHistory {
 
     pub fn clear(&mut self) {
         self.heard.clear();
+    }
+
+    /// The chords for the stage's spotlights, newest first: one for each lamp and the one going
+    /// out, in the colors the spectrogram boxes them in.
+    pub fn lights(&self, colors: &ChordColors, now: Instant) -> Vec<ChordLight> {
+        self.heard
+            .iter()
+            .take(LAMPS + 1)
+            .map(|heard| ChordLight {
+                color: colors.light(heard.chord),
+                age: now.saturating_duration_since(heard.at).as_secs_f32(),
+            })
+            .collect()
     }
 
     /// How far the newest chord has come in, from 0 just heard to 1.
@@ -112,20 +124,6 @@ fn ring_slice_outline(center: Pos2, inner: f32, outer: f32, from: f32, to: f32) 
     let mut points: Vec<Pos2> = arc(outer).collect();
     points.extend(arc(inner).collect::<Vec<_>>().into_iter().rev());
     points
-}
-
-/// Adds an ellipse that fades from `color` in the middle to nothing at its edge.
-fn add_glow(mesh: &mut Mesh, center: Pos2, radii: Vec2, color: Color32) {
-    const STEPS: u32 = 32;
-    let base = mesh.vertices.len() as u32;
-    mesh.colored_vertex(center, color);
-    for step in 0..STEPS {
-        let angle = TAU * step as f32 / STEPS as f32;
-        mesh.colored_vertex(center + vec2(angle.cos() * radii.x, angle.sin() * radii.y), Color32::TRANSPARENT);
-    }
-    for step in 0..STEPS {
-        mesh.add_triangle(base, base + 1 + step, base + 1 + (step + 1) % STEPS);
-    }
 }
 
 /// The rings' inner and outer radii, as fractions of the wheel's.
@@ -396,104 +394,6 @@ fn egui_inside() -> nih_plug_egui::egui::StrokeKind {
     nih_plug_egui::egui::StrokeKind::Inside
 }
 
-/// A spotlight for a chord heard.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Spot {
-    pub color: [u8; 3],
-    /// From 0 (off) to 1.
-    pub strength: f32,
-    /// Where its lamp hangs, as a fraction of the stage's width.
-    pub from: f32,
-    /// Where it points, from the dancer's middle, in half widths of the dancer.
-    pub aim: f32,
-}
-
-/// Where the lamps hang, as fractions of the stage width, and how strong each shines: the
-/// newest chord's in the middle and brightest, the ones before at the sides. The last lamp is
-/// the one going out.
-const LAMPS: [f32; MAX_SPOTLIGHTS + 1] = [0.5, 0.14, 0.86, 0.3, 0.7];
-const STRENGTHS: [f32; MAX_SPOTLIGHTS + 1] = [1.0, 0.62, 0.42, 0.26, 0.0];
-
-/// The spotlights of the chords heard, as of `now` and `beat`: each chord's moves to the next
-/// lamp as new ones come, and they sway with the beat.
-pub fn spots(history: &ChordHistory, colors: &ChordColors, now: Instant, beat: f64) -> Vec<Spot> {
-    let arrival = history.arrival(now);
-    history
-        .heard
-        .iter()
-        .take(MAX_SPOTLIGHTS + 1)
-        .enumerate()
-        .map(|(index, heard)| {
-            let (from, strength) = if index == 0 {
-                (LAMPS[0], STRENGTHS[0] * arrival)
-            } else {
-                let blend = |values: &[f32]| values[index - 1] + (values[index] - values[index - 1]) * arrival;
-                (blend(&LAMPS), blend(&STRENGTHS))
-            };
-            let sway = ((beat * 0.5 + index as f64 * 0.7) * std::f64::consts::PI).sin() as f32 * 0.35;
-            Spot {
-                color: colors.light(heard.chord),
-                strength,
-                from,
-                aim: sway,
-            }
-        })
-        .filter(|spot| spot.strength > 0.01)
-        .collect()
-}
-
-/// Draws the spotlights' beams and the pools of light at the dancer's feet, before the dancer.
-pub fn draw_beams(painter: &Painter, stage: Rect, body: Rect, spots: &[Spot]) {
-    let painter = painter.with_clip_rect(stage);
-    let mut mesh = Mesh::default();
-    let floor = body.bottom() - body.height() * 0.02;
-    let half = body.width() * 0.45 + 6.0;
-    for spot in spots.iter().rev() {
-        let source = pos2(stage.left() + spot.from * stage.width(), stage.top() - 4.0);
-        let target = body.center().x + spot.aim * body.width() * 0.5;
-        let base = mesh.vertices.len() as u32;
-        let near = with_opacity(spot.color, 0.24 * spot.strength);
-        let far = with_opacity(spot.color, 0.07 * spot.strength);
-        mesh.colored_vertex(source - vec2(4.0, 0.0), near);
-        mesh.colored_vertex(source + vec2(4.0, 0.0), near);
-        mesh.colored_vertex(pos2(target - half, floor), far);
-        mesh.colored_vertex(pos2(target + half, floor), far);
-        mesh.add_triangle(base, base + 1, base + 2);
-        mesh.add_triangle(base + 1, base + 3, base + 2);
-        add_glow(
-            &mut mesh,
-            pos2(target, floor),
-            vec2(half * 1.15, (body.height() * 0.07).max(6.0)),
-            with_opacity(spot.color, 0.5 * spot.strength),
-        );
-    }
-    painter.add(Shape::mesh(mesh));
-}
-
-/// Draws the light falling on a sprite dancer, after the dancer.
-pub fn draw_light_on(painter: &Painter, body: Rect, spots: &[Spot]) {
-    let mut mesh = Mesh::default();
-    for spot in spots.iter().rev() {
-        let center = body.center() + vec2(spot.aim * body.width() * 0.25, -body.height() * 0.05);
-        add_glow(&mut mesh, center, body.size() * 0.55, with_opacity(spot.color, 0.24 * spot.strength));
-    }
-    painter.add(Shape::mesh(mesh));
-}
-
-/// The spotlights as lights on a 3D dancer standing in `body` on `stage`.
-pub fn model_lights(spots: &[Spot], stage: Rect, body: Rect) -> Spotlights {
-    let mut lights = Spotlights::default();
-    for (index, spot) in spots.iter().take(MAX_SPOTLIGHTS).enumerate() {
-        let source = stage.left() + spot.from * stage.width();
-        let across = ((source - body.center().x) / body.height().max(1.0)).clamp(-1.5, 1.5);
-        let linear = Vec3::from_array(spot.color.map(|channel| (f32::from(channel) / 255.0).powf(2.2)));
-        lights.directions[index] = Vec3::new(across, 1.0, 0.55);
-        lights.colors[index] = linear * spot.strength * 1.3;
-        lights.count = index + 1;
-    }
-    lights
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,28 +425,18 @@ mod tests {
     }
 
     #[test]
-    fn spotlights_pass_from_lamp_to_lamp() {
+    fn the_spotlights_get_the_newest_chords_in_their_colors() {
         let start = Instant::now();
         let colors = ChordColors::default();
         let mut history = ChordHistory::default();
-        history.update(reading(0, Quality::Major), start);
-        history.update(reading(7, Quality::Major), start + Duration::from_secs(2));
-        // Just after G comes in, C is still in the middle lamp, and G is dark.
-        let early = spots(&history, &colors, start + Duration::from_secs(2), 0.0);
-        assert_eq!(early.len(), 1);
-        assert_eq!(early[0].from, LAMPS[0]);
-        // Once it has come in, G shines from the middle and C from the side, dimmer.
-        let later = spots(&history, &colors, start + Duration::from_secs(3), 0.0);
-        assert_eq!(later.len(), 2);
-        assert_eq!(later[0].color, colors.light(Chord { root: 7, quality: Quality::Major }));
-        assert!((later[0].strength - 1.0).abs() < 1e-4 && (later[1].strength - STRENGTHS[1]).abs() < 1e-4);
-        assert!((later[1].from - LAMPS[1]).abs() < 1e-4);
-        let stage = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
-        let body = Rect::from_center_size(pos2(200.0, 160.0), vec2(80.0, 200.0));
-        let lights = model_lights(&later, stage, body);
-        assert_eq!(lights.count, 2);
-        // The side lamp lights the dancer from the viewer's left.
-        assert!(lights.directions[1].x < 0.0 && lights.directions[0].x.abs() < 1e-4);
+        for (index, root) in [0, 7, 9, 5, 2, 4].into_iter().enumerate() {
+            history.update(reading(root, Quality::Major), start + Duration::from_secs(2 * index as u64));
+        }
+        let lights = history.lights(&colors, start + Duration::from_secs(11));
+        assert_eq!(lights.len(), LAMPS + 1);
+        assert_eq!(lights[0].color, colors.light(Chord { root: 4, quality: Quality::Major }));
+        assert!((lights[0].age - 1.0).abs() < 1e-3 && (lights[1].age - 3.0).abs() < 1e-3);
+        assert_eq!(lights[4].color, colors.light(Chord { root: 7, quality: Quality::Major }));
     }
 
     #[test]
@@ -639,11 +529,10 @@ mod snapshot {
                 view.draw(painter, strip, &spectrum, &colors, Color32::WHITE);
                 let stage = Rect::from_min_max(pos2(full.left(), strip.bottom()), full.max);
                 let body = Rect::from_center_size(pos2(stage.center().x + 170.0, stage.center().y + 10.0), vec2(110.0, 330.0));
-                let lit = spots(&history, &colors, now, 0.6);
-                draw_beams(painter, stage, body, &lit);
+                let rig = crate::lights::StageLights::default().update(&history.lights(&colors, now), 0.6, true, None, 0.5, 0.0);
+                rig.draw_beams(painter, body, stage, true);
                 draw_wheel_stack(painter, stage, &history, &colors, now, Color32::from_rgb(236, 236, 242), Color32::from_rgb(24, 24, 30));
                 painter.rect_filled(body, 40.0, Color32::from_gray(190));
-                draw_light_on(painter, body, &lit);
             });
         };
         let input = || egui::RawInput {

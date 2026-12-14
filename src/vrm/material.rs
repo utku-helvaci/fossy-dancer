@@ -71,6 +71,8 @@ pub struct Material {
     pub render_order: i32,
     /// Whether a transparent material writes depth.
     pub z_write: bool,
+    /// A light strip on a podium, which shines in the color of the chords heard.
+    pub glow: bool,
 }
 
 impl Default for Material {
@@ -104,6 +106,7 @@ impl Default for Material {
             outline_lighting_mix: 1.0,
             render_order: 0,
             z_write: false,
+            glow: false,
         }
     }
 }
@@ -120,6 +123,17 @@ impl Material {
             material.apply_vrm0(properties);
         }
         material
+    }
+
+    /// Whether a material is a light strip: it glows by itself, and its name says it is a light
+    /// ("LED", "Light strip", "glow", "neon").
+    pub fn is_light_strip(&self, name: &str) -> bool {
+        let glows = self.emissive.iter().any(|&channel| channel > 0.0) || self.emissive_texture.is_some();
+        let lower = name.to_lowercase();
+        let named = lower
+            .split(|character: char| !character.is_alphanumeric())
+            .any(|word| matches!(word, "led" | "leds" | "light" | "lights" | "glow" | "neon" | "strip"));
+        glows && named
     }
 
     fn from_gltf(json: &Value) -> Self {

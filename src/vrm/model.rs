@@ -296,36 +296,7 @@ impl Model {
         materials.push(Material::default());
 
         let meshes = read_meshes(&glb, &nodes, default_material, &mut warnings)?;
-        let textures = glb
-            .doc
-            .textures
-            .iter()
-            .map(|texture| TextureRef {
-                image: texture.source.filter(|&image| image < glb.doc.images.len()),
-                sampler: texture
-                    .sampler
-                    .and_then(|sampler| glb.doc.samplers.get(sampler).copied())
-                    .unwrap_or_default(),
-            })
-            .collect::<Vec<_>>();
-        // Point material texture slots at missing textures nowhere.
-        for material in &mut materials {
-            for slot in [
-                &mut material.base_texture,
-                &mut material.shade_texture,
-                &mut material.emissive_texture,
-                &mut material.rim_texture,
-                &mut material.matcap_texture,
-                &mut material.outline_width_texture,
-            ] {
-                if slot.is_some_and(|slot| slot.texture >= textures.len()) {
-                    *slot = None;
-                }
-            }
-            if material.shade_shift_texture.is_some_and(|(slot, _)| slot.texture >= textures.len()) {
-                material.shade_shift_texture = None;
-            }
-        }
+        let textures = read_textures(&glb, &mut materials);
         let images = decode_images(&glb, &materials, &textures, &mut warnings);
 
         let expressions = if vrm0 {
@@ -416,6 +387,182 @@ impl Model {
             }
         }
         (min.x <= max.x && min.is_finite() && max.is_finite()).then_some((min, max))
+    }
+}
+
+/// The glTF textures, and every material texture slot that points at a missing texture
+/// pointed nowhere.
+fn read_textures(glb: &Glb, materials: &mut [Material]) -> Vec<TextureRef> {
+    let textures = glb
+        .doc
+        .textures
+        .iter()
+        .map(|texture| TextureRef {
+            image: texture.source.filter(|&image| image < glb.doc.images.len()),
+            sampler: texture
+                .sampler
+                .and_then(|sampler| glb.doc.samplers.get(sampler).copied())
+                .unwrap_or_default(),
+        })
+        .collect::<Vec<_>>();
+    for material in materials {
+        for slot in [
+            &mut material.base_texture,
+            &mut material.shade_texture,
+            &mut material.emissive_texture,
+            &mut material.rim_texture,
+            &mut material.matcap_texture,
+            &mut material.outline_width_texture,
+        ] {
+            if slot.is_some_and(|slot| slot.texture >= textures.len()) {
+                *slot = None;
+            }
+        }
+        if material.shade_shift_texture.is_some_and(|(slot, _)| slot.texture >= textures.len()) {
+            material.shade_shift_texture = None;
+        }
+    }
+    textures
+}
+
+impl Model {
+    /// Loads a model that stands still in the scene, such as a podium: any glTF scene (`.glb`,
+    /// `.gltf` or `.vrm`), an OBJ file, or an MMD model (PMX or PMD), in its rest pose.
+    pub fn load_prop(path: &Path, id: &str) -> Result<Model, String> {
+        let extension = path.extension().map(|extension| extension.to_string_lossy().to_lowercase());
+        let title = path.file_stem().map(|stem| stem.to_string_lossy().replace('_', " "));
+        let failed = |err: String| format!("Could not load {}: {err}", path.display());
+        match extension.as_deref() {
+            Some("pmx" | "pmd") => return super::mmd::load_prop(path, id),
+            Some("obj") => return super::obj::load(path, id).map_err(failed),
+            _ => {}
+        }
+        let size = std::fs::metadata(path)
+            .map_err(|err| format!("Could not read {}: {err}", path.display()))?
+            .len();
+        if size > MAX_FILE_SIZE {
+            return Err(format!("{} is too large to load", path.display()));
+        }
+        let bytes = std::fs::read(path).map_err(|err| format!("Could not read {}: {err}", path.display()))?;
+        let folder = path.parent().unwrap_or(Path::new("."));
+        let (glb, problems) = if extension.as_deref() == Some("gltf") {
+            Glb::parse_gltf(&bytes, folder).map_err(failed)?
+        } else {
+            let mut glb = Glb::parse(&bytes).map_err(failed)?;
+            let problems = glb.load_external(Some(folder)).map_err(failed)?;
+            (glb, problems)
+        };
+        let warnings = if problems.is_empty() { Vec::new() } else { vec![format!("{} of its images could not be read", problems.len())] };
+        Model::prop_from_glb(&glb, id, title, warnings).map_err(failed)
+    }
+
+    /// A `.glb` file with everything inside it, as a model that stands still.
+    pub fn prop_from_glb_bytes(bytes: &[u8], id: &str, title: Option<String>) -> Result<Model, String> {
+        Model::prop_from_glb(&Glb::parse(bytes)?, id, title, Vec::new())
+    }
+
+    /// A glTF scene as a model that stands still: no humanoid, springs or expressions.
+    pub(super) fn prop_from_glb(glb: &Glb, id: &str, title: Option<String>, mut warnings: Vec<String>) -> Result<Model, String> {
+        let nodes = read_nodes(glb)?;
+        let order = hierarchy_order(&nodes);
+        let rest_world = world_matrices(&nodes, &order, Quat::IDENTITY, |node| nodes[node].local_matrix());
+        let mut materials: Vec<Material> = glb
+            .doc
+            .materials
+            .iter()
+            .map(|json| {
+                let mut material = Material::parse(json, None);
+                material.glow = material.is_light_strip(json["name"].as_str().unwrap_or_default());
+                material
+            })
+            .collect();
+        let default_material = materials.len();
+        materials.push(Material::default());
+        let meshes = read_meshes(glb, &nodes, default_material, &mut warnings)?;
+        let textures = read_textures(glb, &mut materials);
+        let images = decode_images(glb, &materials, &textures, &mut warnings);
+        let mut model = Model {
+            id: id.to_owned(),
+            meta: Meta {
+                title,
+                ..Meta::default()
+            },
+            nodes,
+            order,
+            root_rotation: Quat::IDENTITY,
+            rest_world,
+            rest_pose: RestPose::TPose,
+            humanoid: Humanoid::default(),
+            vertex_sets: meshes.vertex_sets,
+            primitives: meshes.primitives,
+            instances: meshes.instances,
+            materials,
+            textures,
+            images,
+            expressions: HashMap::new(),
+            springs: Vec::new(),
+            colliders: Vec::new(),
+            constraints: Vec::new(),
+            bounds: (Vec3::ZERO, Vec3::ZERO),
+            warning: None,
+        };
+        model.bounds = model.rest_bounds().ok_or("The model has no visible meshes")?;
+        if !warnings.is_empty() {
+            model.warning = Some(format!("This model loaded, but {}.", warnings.join("; ")));
+        }
+        Ok(model)
+    }
+
+    /// The skinning matrices of the rest pose, each after `transform`, as a frame to draw.
+    pub fn rest_frame(&self, transform: Mat4) -> super::performer::Frame {
+        super::performer::Frame {
+            joints: self
+                .instances
+                .iter()
+                .map(|instance| {
+                    instance
+                        .joints
+                        .iter()
+                        .zip(&instance.inverse_bind)
+                        .map(|(&joint, inverse_bind)| transform * self.rest_world[joint] * *inverse_bind)
+                        .collect()
+                })
+                .collect(),
+            weights: self.instances.iter().map(|instance| instance.default_weights.clone()).collect(),
+            marks: None,
+        }
+    }
+
+    /// Every triangle of the rest pose, in model space.
+    pub fn rest_triangles(&self) -> Vec<[Vec3; 3]> {
+        let mut triangles = Vec::new();
+        for instance in &self.instances {
+            let joints: Vec<Mat4> = instance
+                .joints
+                .iter()
+                .zip(&instance.inverse_bind)
+                .map(|(&joint, inverse_bind)| self.rest_world[joint] * *inverse_bind)
+                .collect();
+            for &primitive in &instance.primitives {
+                let primitive = &self.primitives[primitive];
+                let set = &self.vertex_sets[primitive.vertex_set];
+                let skinned = |index: u32| {
+                    let index = index as usize;
+                    let position = Vec3::from(set.positions[index]);
+                    let mut point = Vec3::ZERO;
+                    for (&joint, &weight) in set.joints[index].iter().zip(&set.weights[index]) {
+                        if let Some(matrix) = joints.get(usize::from(joint)).filter(|_| weight > 0.0) {
+                            point += matrix.transform_point3(position) * weight;
+                        }
+                    }
+                    point
+                };
+                for triangle in primitive.indices.chunks_exact(3) {
+                    triangles.push([skinned(triangle[0]), skinned(triangle[1]), skinned(triangle[2])]);
+                }
+            }
+        }
+        triangles
     }
 }
 

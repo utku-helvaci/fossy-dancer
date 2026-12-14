@@ -163,8 +163,30 @@ pub fn load(path: &Path, id: &str) -> Result<Model, String> {
     to_model(&mmd, folder, id, &fallback_title).map_err(|err| format!("Could not load {}: {err}", path.display()))
 }
 
+/// Loads an MMD model that stands still in the scene, such as a stage or a podium: it needs no
+/// humanoid bones.
+pub fn load_prop(path: &Path, id: &str) -> Result<Model, String> {
+    let size = std::fs::metadata(path)
+        .map_err(|err| format!("Could not read {}: {err}", path.display()))?
+        .len();
+    if size > MAX_FILE_SIZE {
+        return Err(format!("{} is too large to load", path.display()));
+    }
+    let bytes = std::fs::read(path).map_err(|err| format!("Could not read {}: {err}", path.display()))?;
+    let failed = |err: String| format!("Could not load {}: {err}", path.display());
+    let mmd = format::parse(&bytes).map_err(failed)?;
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let fallback_title = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    build(&mmd, folder, id, &fallback_title, false).map_err(failed)
+}
+
 /// Builds the model, reading its textures from `folder`.
 pub fn to_model(mmd: &MmdModel, folder: &Path, id: &str, fallback_title: &str) -> Result<Model, String> {
+    build(mmd, folder, id, fallback_title, true)
+}
+
+/// Builds a dancer, which needs MMD's standard humanoid bones, or a model that stands still.
+fn build(mmd: &MmdModel, folder: &Path, id: &str, fallback_title: &str, dancer: bool) -> Result<Model, String> {
     let mut warnings = Vec::new();
     let names = Names::new(mmd);
     let bone_count = mmd.bones.len();
@@ -179,9 +201,10 @@ pub fn to_model(mmd: &MmdModel, folder: &Path, id: &str, fallback_title: &str) -
 
     // MMD hangs the upper and the lower body side by side from the center bone. The humanoid
     // rig wants one hips bone above both, so add one where the lower body starts.
-    let upper = names.find(mmd_names(Bone::Spine));
-    let lower = names.find(&["下半身", "lower body"]);
+    let upper = names.find(mmd_names(Bone::Spine)).filter(|_| dancer);
+    let lower = names.find(&["下半身", "lower body"]).filter(|_| dancer);
     let hips = match (upper, lower) {
+        _ if !dancer => 0,
         (Some(upper), Some(lower)) if is_below(&parents, upper, lower) => lower,
         (Some(upper), Some(lower)) => {
             let hips = positions.len();
@@ -213,15 +236,17 @@ pub fn to_model(mmd: &MmdModel, folder: &Path, id: &str, fallback_title: &str) -
     let rest_world = world_matrices(&nodes, &order, Quat::IDENTITY, |node| nodes[node].local_matrix());
 
     let mut humanoid = Humanoid::default();
-    humanoid.set(Bone::Hips, hips);
-    for &bone in Bone::ALL {
-        if let Some(index) = names.find(mmd_names(bone)) {
-            humanoid.set(bone, index);
+    if dancer {
+        humanoid.set(Bone::Hips, hips);
+        for &bone in Bone::ALL {
+            if let Some(index) = names.find(mmd_names(bone)) {
+                humanoid.set(bone, index);
+            }
         }
-    }
-    let missing = humanoid.missing_required();
-    if !missing.is_empty() {
-        return Err(format!("The model lacks MMD's standard bones for {missing:?}, so it cannot dance"));
+        let missing = humanoid.missing_required();
+        if !missing.is_empty() {
+            return Err(format!("The model lacks MMD's standard bones for {missing:?}, so it cannot dance"));
+        }
     }
 
     let (vertex_set, primitives, materials_used) = mesh(mmd, &mut warnings);
@@ -253,7 +278,7 @@ pub fn to_model(mmd: &MmdModel, folder: &Path, id: &str, fallback_title: &str) -
         inverse_bind,
         default_weights: vec![0.0; target_count],
     };
-    let (springs, colliders) = springs(mmd, &nodes, &humanoid_nodes);
+    let (springs, colliders) = if dancer { springs(mmd, &nodes, &humanoid_nodes) } else { (Vec::new(), Vec::new()) };
 
     let title = [&mmd.name, &mmd.english_name, &fallback_title.to_owned()]
         .into_iter()

@@ -1,8 +1,10 @@
 //! The editor: a stage the dancer dances on, with controls above it that can be hidden (for
 //! example while capturing the window in OBS).
 
-use crate::catalog::{self, display_path, DancerEntry};
+use crate::catalog::{self, display_path, DancerEntry, PodiumEntry};
 use crate::chord_view::{self, ChordHistory, SpectrogramView};
+use crate::download::Download;
+use crate::podium::{self, BUILTIN_PODIUM};
 use crate::chords::{ChordColors, Ring};
 use crate::desktop::supervisor::standalone;
 use crate::desktop::supervisor::DesktopDancer;
@@ -51,8 +53,13 @@ struct Stage {
     /// The chords heard, for the chord wheels and the spotlights.
     history: ChordHistory,
     spectrogram: SpectrogramView,
-    /// Where the dancer stood in the last frame, for the spotlights to aim at.
-    last_body: Option<Rect>,
+    /// The podiums in the podium folders.
+    podiums: Vec<PodiumEntry>,
+    /// A link to download a podium from, as typed.
+    podium_link: String,
+    download: Option<Download>,
+    /// How the last download went: the podium it brought, or what went wrong.
+    download_note: Option<Result<String, String>>,
 }
 
 impl Stage {
@@ -69,7 +76,10 @@ impl Stage {
             guide: None,
             history: ChordHistory::default(),
             spectrogram: SpectrogramView::default(),
-            last_body: None,
+            podiums: Vec::new(),
+            podium_link: String::new(),
+            download: None,
+            download_note: None,
         }
     }
 
@@ -78,6 +88,7 @@ impl Stage {
         self.view.new_context();
         self.spectrogram.reset();
         self.view.rescan();
+        self.podiums = catalog::podiums();
         updates::start();
         if self.guide.is_none() && !guide::seen() {
             self.guide = Some(0);
@@ -106,6 +117,7 @@ impl Stage {
             self.shared.set_move_names(names);
         }
         self.desktop.sync();
+        self.finish_download();
 
         let controls_shown = self.controls_shown();
         if let Some(step) = self.guide {
@@ -219,6 +231,7 @@ impl Stage {
                     self.view_toggles(ui, setter);
                 });
                 self.chord_colors(ui);
+                self.podium_controls(ui);
                 ui.add_enabled_ui(!params.follow_harmony.value(), |ui| {
                     ui.horizontal_wrapped(|ui| {
                         toggle(ui, &params.notes_select_moves, setter).on_hover_text(
@@ -252,10 +265,11 @@ impl Stage {
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .button("Rescan")
-                        .on_hover_text("Look for new sprite sheets and models")
+                        .on_hover_text("Look for new sprite sheets, models and podiums")
                         .clicked()
                     {
                         self.view.rescan();
+                        self.podiums = catalog::podiums();
                     }
                     if ui.button("Open dancer folder").clicked() {
                         if let Err(err) = catalog::open_folder(&catalog::user_dancer_dir()) {
@@ -320,6 +334,18 @@ impl Stage {
                 ui.checkbox(&mut settings.click_through, "Click-through").on_hover_text(
                     "Clicks go through the dancer to the windows below. Turn this off here to \
                      move the dancer again.",
+                );
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(settings.shown, |ui| {
+                ui.label("On the desktop:");
+                ui.checkbox(&mut settings.podium, "Podium")
+                    .on_hover_text("Stand the desktop dancer on the podium chosen under Settings");
+                ui.checkbox(&mut settings.spotlights, "Spotlights").on_hover_text(
+                    "Four spotlights in the colors of the last four chords heard, the newest on the \
+                     right as in the spectrogram. Their beams sweep with the beat and follow the \
+                     dancer's hands and feet.",
                 );
             });
         });
@@ -599,18 +625,20 @@ impl Stage {
                 heading(ui, "See the harmony");
                 ui.label(
                     "Fossy Dancer can show the chords it hears: a chord wheel for each, a spectrogram \
-                     of the notes with each chord boxed in its color, and spotlights in the chords' \
-                     colors on the dancer. Pick the colors too.",
+                     of the notes with each chord boxed in its color, and four spotlights in the \
+                     colors of the last four chords. Pick the colors too, and stand the dancer on a \
+                     podium.",
                 );
                 ui.horizontal_wrapped(|ui| self.view_toggles(ui, setter));
                 self.chord_colors(ui);
+                self.podium_controls(ui);
             }
             5 => {
                 heading(ui, "Dance on your desktop");
                 ui.label(
                     "The dancer can also leave this window and dance on your desktop, over your \
-                     other windows. Drag it to move it, scroll over it to resize it, and right-click \
-                     it for more.",
+                     other windows, on its own or on a podium under spotlights. Drag it to move it, \
+                     scroll over it to resize it, and right-click it for more.",
                 );
                 self.desktop_controls(ui);
             }
@@ -693,34 +721,121 @@ impl Stage {
             }
         }
 
-        // Spotlights behind the dancer, and the chord wheels.
-        let snapshot = self.shared.snapshot();
-        let spots = if self.params.spotlights.value() {
-            let since = snapshot.age.map_or(0.0, |age| age.as_secs_f64());
-            chord_view::spots(&self.history, &colors, now, snapshot.beat + since * snapshot.tempo / 60.0)
-        } else {
-            Vec::new()
-        };
-        if let Some(body) = self.last_body.filter(|_| !spots.is_empty()) {
-            chord_view::draw_beams(&painter, stage, body, &spots);
-        }
-        if self.params.show_wheel.value() {
-            chord_view::draw_wheel_stack(&painter, stage, &self.history, &colors, now, WHEEL_TEXT, WHEEL_PANEL);
-        }
-
         // Like in Fruity Dance, the last row plays while the dancer is held with the mouse.
         let held = response.is_pointer_button_down_on();
+        let snapshot = self.shared.snapshot();
         let mut settings = ViewSettings::from_params(&self.params, &self.shared);
-        if let Some(body) = self.last_body {
-            settings.spotlights = chord_view::model_lights(&spots, stage, body);
+        if self.params.show_podium.value() {
+            settings.podium = Some(self.params.selected_podium());
         }
-        let body = self
-            .view
-            .draw(&painter, stage, &settings, snapshot, held, text_color(background), now);
-        if let Some(body) = body.filter(|_| !spots.is_empty() && !self.view.shows_model()) {
-            chord_view::draw_light_on(&painter, body, &spots);
+        if self.params.spotlights.value() {
+            settings.lights = Some(self.history.lights(&colors, now));
         }
-        self.last_body = body;
+        // The chord wheels go over the podium and the beams, under the dancer.
+        let show_wheel = self.params.show_wheel.value();
+        let history = &self.history;
+        self.view.draw_layered(
+            &painter,
+            stage,
+            &settings,
+            snapshot,
+            held,
+            text_color(background),
+            now,
+            &mut |painter: &egui::Painter| {
+                if show_wheel {
+                    chord_view::draw_wheel_stack(painter, stage, history, &colors, now, WHEEL_TEXT, WHEEL_PANEL);
+                }
+            },
+        );
+    }
+
+    /// The podium to stand on, and getting more.
+    fn podium_controls(&mut self, ui: &mut Ui) {
+        let selected = self.params.selected_podium();
+        let mut choice = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Podium").on_hover_text(
+                "What the dancer stands on when Podium is on, here or on the desktop. Put more \
+                 podiums in the podium folder (glTF, VRM, OBJ or MMD models), or download one.",
+            );
+            egui::ComboBox::from_id_salt("podium")
+                .width(150.0)
+                .selected_text(podium::label(&selected))
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(selected == BUILTIN_PODIUM, podium::label(BUILTIN_PODIUM)).clicked() {
+                        choice = Some(BUILTIN_PODIUM.to_owned());
+                    }
+                    for entry in &self.podiums {
+                        if ui.selectable_label(entry.id == selected, entry.label()).clicked() {
+                            choice = Some(entry.id.clone());
+                        }
+                    }
+                });
+            if ui
+                .button("Open podium folder")
+                .on_hover_text(display_path(&catalog::user_podium_dir()))
+                .clicked()
+            {
+                if let Err(err) = catalog::open_folder(&catalog::user_podium_dir()) {
+                    self.download_note = Some(Err(err));
+                }
+            }
+        });
+        if let Some(id) = choice {
+            self.select_podium(id);
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            let busy = self.download.is_some();
+            ui.add_enabled(
+                !busy,
+                egui::TextEdit::singleline(&mut self.podium_link)
+                    .hint_text("Paste a link to a podium")
+                    .desired_width(230.0),
+            )
+            .on_hover_text("A link to a .glb, .gltf, .vrm, .obj, .pmx or .pmd file, or a .zip with one");
+            if busy {
+                ui.spinner();
+                ui.label("Downloading…");
+            } else if ui
+                .add_enabled(!self.podium_link.trim().is_empty(), egui::Button::new("Download"))
+                .on_hover_text("Download the podium into the podium folder and choose it")
+                .clicked()
+            {
+                self.download = Some(Download::start(&self.podium_link));
+                self.download_note = None;
+            }
+        });
+        match &self.download_note {
+            Some(Ok(id)) => {
+                ui.label(format!("Downloaded {}.", podium::label(id)));
+            }
+            Some(Err(err)) => {
+                ui.colored_label(ui.visuals().warn_fg_color, err);
+            }
+            None => {}
+        }
+    }
+
+    fn select_podium(&mut self, id: String) {
+        if let Ok(mut podium) = self.params.podium.write() {
+            *podium = id;
+        }
+    }
+
+    /// Picks up a finished podium download, and chooses the podium it brought.
+    fn finish_download(&mut self) {
+        let Some(result) = self.download.as_ref().and_then(Download::finished) else {
+            return;
+        };
+        self.download = None;
+        if let Ok(id) = &result {
+            self.podiums = catalog::podiums();
+            self.select_podium(id.clone());
+            self.podium_link.clear();
+        }
+        self.download_note = Some(result);
     }
 
     /// The switches for the chord views.
@@ -735,9 +850,12 @@ impl Stage {
              named in its color, and the MIDI notes marked.",
         );
         toggle(ui, &params.spotlights, setter).on_hover_text(
-            "Each chord's color lights the dancer from a lamp above the stage: the newest chord's \
-             from the middle, the ones before from the sides.",
+            "Four spotlights in the colors of the last four chords heard, the newest on the right \
+             as in the spectrogram. Their beams sweep with the beat and follow the dancer's hands \
+             and feet, and light the dancer as they pass.",
         );
+        toggle(ui, &params.show_podium, setter)
+            .on_hover_text("Stand the dancer on a podium: choose which below");
     }
 
     /// The color of each place on the chord wheel, to pick.

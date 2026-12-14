@@ -2,6 +2,7 @@
 //! and picking up what it reports. Nothing here runs on the audio thread.
 
 use super::{DesktopSettings, Report, Update, HELPER_FLAG, PROTOCOL};
+use crate::chord_view::ChordHistory;
 use crate::params::DancerParams;
 use crate::shared::SharedState;
 use crate::stage::ViewSettings;
@@ -219,10 +220,24 @@ impl Running {
 /// Sends the helper the current state until told to stop or the helper goes away. Dropping
 /// `stdin` at the end tells the helper to quit.
 fn feed(mut stdin: ChildStdin, params: &DancerParams, shared: &SharedState, stop: &AtomicBool) {
+    // The chords heard, for the spotlights: kept here, as the editor may be closed.
+    let mut history = ChordHistory::default();
     while !stop.load(Ordering::Relaxed) {
         let settings = params.desktop_settings();
+        let now = Instant::now();
+        shared.desktop_lights.store(settings.spotlights, Ordering::Relaxed);
+        let mut view = ViewSettings::from_params(params, shared);
+        if settings.podium {
+            view.podium = Some(params.selected_podium());
+        }
+        if settings.spotlights {
+            history.update(shared.harmony(), now);
+            view.lights = Some(history.lights(&params.chord_colors(), now));
+        } else {
+            history.clear();
+        }
         let update = Update {
-            view: ViewSettings::from_params(params, shared),
+            view,
             transport: shared.snapshot().into(),
             always_on_top: settings.always_on_top,
             click_through: settings.click_through,
@@ -236,6 +251,7 @@ fn feed(mut stdin: ChildStdin, params: &DancerParams, shared: &SharedState, stop
         }
         std::thread::park_timeout(UPDATE_INTERVAL);
     }
+    shared.desktop_lights.store(false, Ordering::Relaxed);
 }
 
 fn apply_report(report: Report, params: &DancerParams, status: &Mutex<Option<String>>, closed: &AtomicBool) {
@@ -249,6 +265,8 @@ fn apply_report(report: Report, params: &DancerParams, status: &Mutex<Option<Str
         Report::Resized { width, height } => update(&|settings| settings.size = (width, height)),
         Report::AlwaysOnTop(on) => update(&|settings| settings.always_on_top = on),
         Report::ClickThrough(on) => update(&|settings| settings.click_through = on),
+        Report::Podium(on) => update(&|settings| settings.podium = on),
+        Report::Spotlights(on) => update(&|settings| settings.spotlights = on),
         Report::Closed => {
             closed.store(true, Ordering::Relaxed);
             update(&|settings| settings.shown = false);

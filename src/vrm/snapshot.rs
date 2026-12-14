@@ -88,12 +88,17 @@ fn vrm_snapshots() {
         _ => Mood::Neutral,
     };
     let model_filter = knob("FOSSY_SNAPSHOT_MODEL");
-    // Stage spotlights from the upper left (red) and right (blue), as for two chords.
+    // Stage spotlights from the upper left (red) and right (blue), as for two chords, aimed at
+    // the dancer's chest with beams wide enough to light all of it.
     let spotlights = if knob("FOSSY_SNAPSHOT_SPOTLIGHTS").is_some_and(|value| value != "0") {
+        let lamps = [glam::Vec3::new(-1.0, 2.0, 1.2), glam::Vec3::new(1.0, 2.0, 1.2)];
+        let chest = glam::Vec3::new(0.0, 0.6, 0.0);
         super::render::Spotlights {
             count: 2,
-            directions: [glam::Vec3::new(-0.8, 0.9, 0.5), glam::Vec3::new(0.8, 0.9, 0.5), glam::Vec3::ZERO, glam::Vec3::ZERO],
+            positions: [lamps[0], lamps[1], glam::Vec3::ZERO, glam::Vec3::ZERO],
+            directions: [(chest - lamps[0]).normalize(), (chest - lamps[1]).normalize(), glam::Vec3::ZERO, glam::Vec3::ZERO],
             colors: [glam::Vec3::new(0.9, 0.15, 0.1), glam::Vec3::new(0.1, 0.3, 0.95), glam::Vec3::ZERO, glam::Vec3::ZERO],
+            cone: (28f32.to_radians().cos(), 18f32.to_radians().cos()),
         }
     } else {
         super::render::Spotlights::default()

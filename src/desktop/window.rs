@@ -318,6 +318,13 @@ impl App {
         }
         self.view.update(&update.view.dancer);
 
+        // The chords' ages run on between updates, so their colors come in smoothly.
+        let mut settings = update.view.clone();
+        let since = now.saturating_duration_since(self.received).as_secs_f32();
+        for light in settings.lights.iter_mut().flatten() {
+            light.age += since;
+        }
+
         let mut actions = Vec::new();
         let view = &mut self.view;
         let dragging = self.drag.is_some();
@@ -328,7 +335,7 @@ impl App {
                     let rect = ui.max_rect();
                     let response = ui.allocate_rect(rect, Sense::click_and_drag());
                     let held = dragging || response.is_pointer_button_down_on();
-                    view.draw(ui.painter(), rect, &update.view, transport, held, Color32::WHITE, now);
+                    view.draw(ui.painter(), rect, &settings, transport, held, Color32::WHITE, now);
 
                     if response.drag_started_by(egui::PointerButton::Primary) {
                         // The drag counts from where the button went down, not from where egui
@@ -357,6 +364,22 @@ impl App {
                         let mut on_top = update.always_on_top;
                         if ui.checkbox(&mut on_top, "Always on top").changed() {
                             report(&Report::AlwaysOnTop(on_top));
+                        }
+                        let mut podium = update.view.podium.is_some();
+                        if ui
+                            .checkbox(&mut podium, "Podium")
+                            .on_hover_text("Choose the podium in Fossy Dancer's window")
+                            .changed()
+                        {
+                            report(&Report::Podium(podium));
+                        }
+                        let mut spotlights = update.view.lights.is_some();
+                        if ui
+                            .checkbox(&mut spotlights, "Spotlights")
+                            .on_hover_text("In the colors of the last four chords heard")
+                            .changed()
+                        {
+                            report(&Report::Spotlights(spotlights));
                         }
                         let mut click_through = update.click_through;
                         if ui

@@ -5,7 +5,8 @@ and VST3, plus a standalone app) built with [nih-plug](https://github.com/robber
 plays sprite sheets in the same format as FL Studio's Fruity Dance, so existing Fruity Dance
 dancers work unchanged, and 3D models: VRM avatars and MikuMikuDance (MMD) models. 3D dancers can
 also dance motions from files: MMD and VRM animations, and BVH and FBX motion capture. The dancer
-can also leave the plugin window and dance right on your desktop.
+can also leave the plugin window and dance right on your desktop, on its own or on a podium
+under spotlights in the colors of the chords it hears.
 
 <p align="center">
   <img src="docs/dancing.gif" width="176" alt="The built-in stick figure dancing: Bounce, Sway, Raise the roof and Kick">
@@ -14,8 +15,9 @@ can also leave the plugin window and dance right on your desktop.
 Audio and MIDI pass straight through, so you can drop it anywhere in a chain.
 
 This repository contains no third-party artwork. It ships one original stick-figure dancer that
-is drawn in code. Other dancers and models are downloaded by a script into the git-ignored
-`assets/` folder (see [Dancers](#dancers)).
+is drawn in code, and one original podium, built in Blender by `scripts/make-podium.py`. Other
+dancers and models are downloaded by a script into the git-ignored `assets/` folder (see
+[Dancers](#dancers)).
 
 Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are their trademarks.
 
@@ -31,8 +33,12 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
 - Listens to the MIDI channels and the audio channels you choose. See
   [Choosing what it listens to](#choosing-what-it-listens-to).
 - Shows the harmony: a chord wheel for each chord heard, stacked with the ones before, a
-  spectrogram of the notes with each chord boxed in its color, and spotlights in the chords'
-  colors that light the dancer. You choose the colors. See [Seeing the harmony](#seeing-the-harmony).
+  spectrogram of the notes with each chord boxed in its color, and four spotlights in the colors
+  of the last four chords, in the order they came. Their beams sweep with the beat and follow
+  the dancer's hands and feet. You choose the colors. See [Seeing the harmony](#seeing-the-harmony).
+- Podiums: the dancer can stand on a podium, in the plugin window or on the desktop. One comes
+  built in; add your own (glTF, VRM, OBJ or MMD models) or download one from a link. See
+  [Podiums](#podiums).
 - Or let music theory choose: the dancer finds the key and the chords and gives every chord of
   the key its own move, so the dance follows the chord progression. See
   [Following the harmony](#following-the-harmony).
@@ -51,7 +57,8 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
   MikuMikuDance's VMD, VRM animations (VRMA), and BVH and FBX motion capture, Mixamo's
   included. See [Motions](#motions).
 - A desktop dancer: the dancer in a borderless window with a transparent background, on top of
-  your other windows. See [Desktop dancer](#desktop-dancer).
+  your other windows, on its own or on a podium under the chord spotlights. See
+  [Desktop dancer](#desktop-dancer).
 - A short guide shows you around the first time the window opens, and the Windows installer
   walks you through installing.
 - Tells you when a new version is out. See [Update check](#update-check).
@@ -195,7 +202,13 @@ every move of every model in `assets/vrm/` and `assets/mmd/`, run
 motion instead, and with `FOSSY_SNAPSHOT_SPOTLIGHTS=1` lit by two colored spotlights. It renders
 without a window, so it needs a GPU driver with EGL. The same goes for
 `cargo test --release --lib chord_view_snapshot -- --ignored`, which draws the chord wheels, the
-spectrogram and the spotlights for a made-up progression to `target/chord-views.png`. To check an FBX
+spectrogram and the spotlights for a made-up progression to `target/chord-views.png`, and of
+`cargo test --release --lib podium_snapshot -- --ignored`, which draws the dancer on the podium
+under the spotlights while Dm7, G7, C and Esus4 come in, as on the desktop and in the plugin
+window, to `target/podium-stage.png`. `FOSSY_SNAPSHOT_MODEL` picks the dancer (a model file, or
+`builtin`), `FOSSY_SNAPSHOT_PODIUM` the podium (a file, or `none`), and `FOSSY_SNAPSHOT_LIGHTS=0`
+turns the spotlights off. To try downloading a podium, run
+`FOSSY_DOWNLOAD_URL=https://… cargo test --lib downloads_a_link -- --ignored --nocapture`. To check an FBX
 motion against the BVH it was made from (by Blender, say), run
 `FOSSY_BVH=dance.bvh FOSSY_FBX=dance.fbx cargo test --lib matches_a_bvh_file -- --ignored --nocapture`.
 
@@ -270,8 +283,13 @@ in the bottom-right corner of the screen. It shows the same dancer and move as t
 and keeps the same tempo.
 
 - Drag the dancer to move it, and scroll over it to make it bigger or smaller.
-- Right-click it for a menu: **Bigger**, **Smaller**, **Always on top**, **Click-through** and
-  **Hide**. **Always on top** and **Click-through** are also under **Settings**.
+- Right-click it for a menu: **Bigger**, **Smaller**, **Always on top**, **Podium**,
+  **Spotlights**, **Click-through** and **Hide**. All but the first two are also under
+  **Settings**.
+- **Podium** stands it on the podium chosen under **Settings** (see [Podiums](#podiums)), and
+  **Spotlights** lights it with the chord spotlights (see [Seeing the harmony](#seeing-the-harmony)).
+  Both are off at first, so the dancer stays as it was. The beams only add light: clicks pass
+  through them to the windows below.
 - Clicks on the transparent parts of the window reach the windows below. With **Click-through**,
   clicks on the dancer pass through too. Turn it off under **Settings** to move the dancer
   again.
@@ -340,14 +358,55 @@ it, the moves stay as they are.
 - **Spectrogram**: a strip along the top of the stage with the notes from C3 to B6 over the last
   25 seconds, quiet ones dark and loud ones bright. Each chord is boxed and named in its color,
   with its notes marked across the box, and MIDI notes show as white marks.
-- **Spotlights**: each chord's color lights the dancer from a lamp above the stage. The newest
-  chord's shines from the middle, and earlier ones from the sides, dimmer as they get older,
-  swaying with the beat. 3D dancers are lit by the colored light itself while the other stage
-  lights dim; sprite sheets get a glow. The desktop dancer goes without.
+- **Spotlights**: four lamps above the stage shine in the colors of the last four chords, left to
+  right in the order the chords came, just like the spectrogram. After Dm7, G7, C and Esus4 with
+  the standard colors, they are pink, orange, red and green from the left. A new chord's color
+  comes in on the right lamp with a flash while the others move one lamp to the left. Lamps
+  without a chord yet shine a dim white. The beams sweep over the stage in a slow figure of
+  eight with the beat, wider the more the dancer moves, and each follows one of a 3D dancer's
+  hands or feet. So they fall on the dancer only now and then, lighting it in their color where
+  they pass. When the music stops they come together on the dancer. While they shine, the other
+  stage lights dim; sprite sheets are lit with a glow in the colors of the beams near them. The
+  desktop dancer has its own **Spotlights** switch.
 
 **Chord colors** sets the color of each place on the wheel. A chord's relative minor shares its
 color a shade darker, and the diminished chord beside them darker still, so chords that belong
 together look alike. **Reset** brings back the rainbow. The project saves the colors.
+
+### Podiums
+
+<p align="center">
+  <img src="docs/podium.png" width="600" alt="The built-in stick figure on the round podium under four spotlights in the colors of Dm7, G7, C and Esus4, pink, orange, red and green from the left, with the podium's light strips green for Esus4: on the desktop on the left, in the plugin window on the right">
+</p>
+
+Turn on **Podium** under **Settings** (next to the chord views), or **Podium** for the desktop
+dancer, to stand the dancer on a podium. The podium menu next to **Podium** picks which:
+
+- **Round stage**, built in: a dark two-tier podium with brushed metal edges and three light
+  strips, which glow in the newest chord's color while the spotlights shine. It is original
+  work, modeled for Fossy Dancer by `scripts/make-podium.py`, which builds it in Blender and
+  saves it as `resources/podium.glb`:
+  `blender --background --factory-startup --python scripts/make-podium.py -- resources/podium.glb`.
+- Podiums of your own, from the podium folder: `podiums` next to the dancer folder
+  (`~/.local/share/fossy-dancer/podiums` on Linux, `%APPDATA%\Fossy Dancer\podiums` on Windows,
+  `~/Library/Application Support/Fossy Dancer/podiums` on macOS). **Open podium folder** opens it,
+  and **Rescan** finds podiums added since. Shared ones can go in `podiums` beside the shared
+  dancer folders, and `FOSSY_PODIUM_PATH` adds more folders.
+
+A podium can be any glTF scene (`.glb`, or `.gltf` with its files beside it), a VRM model, a
+Wavefront OBJ file with its MTL materials, or an MMD model (PMX or PMD, such as an MMD stage or
+an お立ち台 podium), in its own folder or a subfolder. Whatever its size, it is drawn a little
+narrower than the dancer is tall, and the dancer stands in the middle of its top: the highest
+surface at its middle, so railings and decorations around it do not count. Materials named like light strips
+("LED", "light", "glow", "neon", "strip") that glow by themselves take the chord colors too.
+
+To download a podium, paste a link to one into the field under the podium menu and press
+**Download**: a model file, or a ZIP archive with one (like Sketchfab's glTF downloads). It is
+saved, or unpacked, into the podium folder and chosen right away. The request goes only to the
+link you give and sends nothing beyond what every web request carries. A `.gltf` file that keeps
+its data in other files needs its archive instead. Free podiums are rare: Sketchfab lists many,
+each under its own license, but its downloads need an account, so download those in your browser
+and unpack them into the podium folder.
 
 ### Update check
 
@@ -499,6 +558,10 @@ in release archives.
 - **A dancer is missing.** Check that the image and the text file (or the `.vrm` file) are in one
   of the dancer folders, then press **Rescan**. Problems with a sheet or model show up as a
   message under the controls.
+- **A podium is missing, or the dancer floats above it.** Podiums go in the podium folder, not
+  the dancer folder; press **Rescan** after adding one. The dancer stands on the highest surface
+  at the podium's middle: a podium with something in its middle, like a pole, needs that taken
+  out.
 - **The desktop dancer has a black background.** The window manager does not composite windows.
   On X11, start a compositor (picom, for example) or turn compositing on in your desktop's
   settings.
@@ -512,5 +575,6 @@ Fossy Dancer is free software under the GNU General Public License, version 3 or
 option) any later version. See [LICENSE](LICENSE). The GPLv3 also covers the VST3 bindings
 that nih-plug uses.
 
-The license covers this repository only. Dancer artwork and models downloaded by
-`scripts/fetch-assets.sh` belong to their authors and are not covered by it.
+The license covers this repository only, including the built-in podium. Dancer artwork and models
+downloaded by `scripts/fetch-assets.sh` belong to their authors and are not covered by it, and
+neither are podiums you download.

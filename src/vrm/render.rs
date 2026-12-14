@@ -52,18 +52,22 @@ pub struct Framing {
     pub aspect: f32,
     /// Where the floor is, as a fraction of the image height from the top.
     pub floor: f32,
+    /// How much of the image height the model takes.
+    pub figure: f32,
 }
 
 pub fn framing() -> Framing {
     Framing {
         aspect: ASPECT,
         floor: (1.0 + HEADROOM) / (1.0 + HEADROOM + FOOTROOM),
+        figure: 1.0 / (1.0 + HEADROOM + FOOTROOM),
     }
 }
 
 /// Where the model goes on screen, in points.
 #[derive(Debug, Clone, Copy)]
 pub struct Placement {
+    /// The picture's box: the model's own, or for a prop, the box of the dancer it stands with.
     pub body: Rect,
     /// The floor reflection: where it goes, how much of the image height it mirrors, and how
     /// strong it is at the top.
@@ -71,26 +75,53 @@ pub struct Placement {
     pub mirror: bool,
     pub pixel_art: bool,
     pub spotlights: Spotlights,
+    /// For a prop drawn into a dancer's picture: the dancer's height in the prop's units, which
+    /// the camera frames instead of the prop.
+    pub framed_height: Option<f32>,
+    /// Where to draw instead of around `body`: the part of the picture a prop covers.
+    pub canvas: Option<Rect>,
+    /// The color light strips shine in, linear, instead of their own.
+    pub glow: Option<Vec3>,
+}
+
+impl Placement {
+    pub fn new(body: Rect) -> Self {
+        Self {
+            body,
+            reflection: None,
+            mirror: false,
+            pixel_art: false,
+            spotlights: Spotlights::default(),
+            framed_height: None,
+            canvas: None,
+            glow: None,
+        }
+    }
 }
 
 /// The most spotlights a model is lit by.
 pub const MAX_SPOTLIGHTS: usize = 4;
 
-/// Colored lights on the model, like stage spotlights: up to four, each with the direction it
-/// comes from (toward the light, x to the viewer's right, y up, z toward the viewer) and its
-/// color, linear, where 1 is as bright as the main light.
+/// Colored stage spotlights: up to four lamps, each with where it hangs and the direction it
+/// shines in (in units of the dancer's height, standing at the origin: x to the viewer's right,
+/// y up, z toward the viewer) and its color, linear, where 1 is as bright as the main light.
+/// Their beams are cones that fade out between two angles from their middle.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Spotlights {
     pub count: usize,
+    pub positions: [Vec3; MAX_SPOTLIGHTS],
     pub directions: [Vec3; MAX_SPOTLIGHTS],
     pub colors: [Vec3; MAX_SPOTLIGHTS],
+    /// The cosines of the angles from a beam's middle where its light ends, and where it is at
+    /// full strength.
+    pub cone: (f32, f32),
 }
 
 impl Spotlights {
     /// The same lights, coming from the other side, for a mirrored picture.
     fn mirrored(mut self) -> Self {
-        for direction in &mut self.directions {
-            direction.x = -direction.x;
+        for vector in self.positions.iter_mut().chain(&mut self.directions) {
+            vector.x = -vector.x;
         }
         self
     }
@@ -118,7 +149,14 @@ impl Renderer {
 
     /// Draws the model into the callback's area. Call it from an `egui_glow` paint callback.
     pub fn paint(&mut self, gl: &glow::Context, info: &PaintCallbackInfo, frame: &Frame, placement: &Placement) {
-        let canvas = canvas(placement.body, info.clip_rect.intersect(info.viewport));
+        let visible = info.clip_rect.intersect(info.viewport);
+        let canvas = match placement.canvas {
+            Some(canvas) => canvas.intersect(visible),
+            None => canvas(placement.body, visible),
+        };
+        if canvas.width() < 1.0 || canvas.height() < 1.0 {
+            return;
+        }
         let scale = if placement.pixel_art { PIXEL_ART_SCALE } else { 1.0 };
         let pixels = canvas.size() * info.pixels_per_point * scale;
         // Shrink both sides alike, so the image keeps its shape.
@@ -129,12 +167,20 @@ impl Renderer {
         let window = Window::of(placement.body, canvas);
 
         let spotlights = if placement.mirror { placement.spotlights.mirrored() } else { placement.spotlights };
+        let view = View {
+            height: placement.framed_height,
+            spotlights,
+            glow: placement.glow,
+        };
         unsafe {
-            let Some(texture) = self.render(gl, frame, width, height, samples, window, &spotlights) else {
+            // egui may be drawing into a framebuffer of its own; go back to it afterwards.
+            let target = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+            let Some(texture) = self.render(gl, frame, width, height, samples, window, &view) else {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, target);
                 return;
             };
             let gpu = self.gpu.as_ref().expect("render creates the GPU state");
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, target);
             let viewport = info.viewport_in_pixels();
             gl.viewport(viewport.left_px, viewport.from_bottom_px, viewport.width_px, viewport.height_px);
             gl.enable(glow::SCISSOR_TEST);
@@ -154,8 +200,13 @@ impl Renderer {
         height: i32,
         spotlights: &Spotlights,
     ) -> Option<Vec<u8>> {
+        let view = View {
+            height: None,
+            spotlights: *spotlights,
+            glow: None,
+        };
         unsafe {
-            self.render(gl, frame, width, height, MAX_SAMPLES, Window::whole(width as f32 / height as f32), spotlights)?;
+            self.render(gl, frame, width, height, MAX_SAMPLES, Window::whole(width as f32 / height as f32), &view)?;
             let targets = self.gpu.as_ref()?.targets.as_ref()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(targets.resolve_framebuffer));
             let mut pixels = vec![0; (width * height * 4) as usize];
@@ -175,7 +226,7 @@ impl Renderer {
         height: i32,
         samples: i32,
         window: Window,
-        spotlights: &Spotlights,
+        view: &View,
     ) -> Option<glow::Texture> {
         if self.error.is_some() {
             return None;
@@ -195,7 +246,7 @@ impl Renderer {
             return None;
         }
         gpu.upload_frame(gl, &self.model, frame);
-        gpu.draw_model(gl, &self.model, width, height, window, spotlights);
+        gpu.draw_model(gl, &self.model, width, height, window, view);
         gpu.targets.as_ref().map(|targets| targets.resolve_texture)
     }
 
@@ -205,6 +256,14 @@ impl Renderer {
             unsafe { gpu.destroy(gl) };
         }
     }
+}
+
+/// How to light and frame one drawing.
+struct View {
+    /// The height the camera frames, when it is not the model's own.
+    height: Option<f32>,
+    spotlights: Spotlights,
+    glow: Option<Vec3>,
 }
 
 /// The part of the picture an offscreen image shows, in the normalized device coordinates of
@@ -411,8 +470,10 @@ uniform vec3 u_sky_color;
 uniform vec3 u_ground_color;
 uniform vec3 u_camera;
 uniform int u_spot_count;
+uniform vec3 u_spot_position[4];
 uniform vec3 u_spot_direction[4];
 uniform vec3 u_spot_color[4];
+uniform vec2 u_spot_cone;
 
 out vec4 out_color;
 
@@ -445,12 +506,15 @@ void main() {
         vec3 uniform_gi = 0.5 * (u_sky_color + u_ground_color);
         vec3 gi = mix(raw_gi, uniform_gi, u_gi_equalization);
         color = direct + gi * base.rgb;
-        // Colored spotlights, with a soft toon edge.
+        // Colored spotlights: cones of light with soft edges, and a soft toon edge where the
+        // surface turns away.
         for (int i = 0; i < 4; i++) {
             if (i >= u_spot_count) {
                 break;
             }
-            color += base.rgb * u_spot_color[i] * smoothstep(-0.05, 0.45, dot(normal, u_spot_direction[i]));
+            vec3 ray = normalize(v_position - u_spot_position[i]);
+            float cone = smoothstep(u_spot_cone.x, u_spot_cone.y, dot(ray, u_spot_direction[i]));
+            color += base.rgb * u_spot_color[i] * cone * smoothstep(-0.05, 0.45, dot(normal, -ray));
         }
 
         vec3 view_x = normalize(vec3(view.z, 0.0, -view.x));
@@ -494,7 +558,7 @@ void main() {
 }
 "#;
 
-const MODEL_UNIFORMS: [&str; 39] = [
+const MODEL_UNIFORMS: [&str; 41] = [
     "u_joints",
     "u_view_projection",
     "u_uv_transform",
@@ -532,8 +596,10 @@ const MODEL_UNIFORMS: [&str; 39] = [
     "u_ground_color",
     "u_camera",
     "u_spot_count",
+    "u_spot_position",
     "u_spot_direction",
     "u_spot_color",
+    "u_spot_cone",
 ];
 
 /// Texture units, one per sampler.
@@ -987,7 +1053,7 @@ impl Gpu {
         gl.bind_buffer(glow::ARRAY_BUFFER, None);
     }
 
-    unsafe fn draw_model(&self, gl: &glow::Context, model: &Model, width: i32, height: i32, window: Window, spotlights: &Spotlights) {
+    unsafe fn draw_model(&self, gl: &glow::Context, model: &Model, width: i32, height: i32, window: Window, view: &View) {
         let Some(targets) = &self.targets else {
             return;
         };
@@ -1007,12 +1073,15 @@ impl Gpu {
 
         let program = &self.model_program;
         gl.use_program(Some(program.program));
-        let (view_projection, camera) = camera(model, window.aspect);
+        let framed = view.height.unwrap_or_else(|| model.bounds.1.y.max(0.3));
+        let width_framed = if view.height.is_some() { framed } else { model.bounds.1.x - model.bounds.0.x };
+        let (view_projection, camera) = camera(framed, width_framed, window.aspect);
         gl.uniform_matrix_4_f32_slice(program.get("u_view_projection"), false, &view_projection.to_cols_array());
         let (center, scale) = (window.center, window.half_size.recip());
         gl.uniform_4_f32(program.get("u_window"), center.x, center.y, scale.x, scale.y);
         gl.uniform_3_f32(program.get("u_camera"), camera.x, camera.y, camera.z);
         let light = LIGHT_DIRECTION.normalize();
+        let spotlights = &view.spotlights;
         let count = spotlights.count.min(MAX_SPOTLIGHTS);
         // As on a stage, the other lights go down while spotlights shine.
         let (key, ambient) = if count > 0 { (SPOTLIT_KEY, SPOTLIT_AMBIENT) } else { (1.0, 1.0) };
@@ -1021,15 +1090,20 @@ impl Gpu {
         gl.uniform_3_f32(program.get("u_light_color"), light_color.x, light_color.y, light_color.z);
         gl.uniform_3_f32(program.get("u_sky_color"), sky.x, sky.y, sky.z);
         gl.uniform_3_f32(program.get("u_ground_color"), ground.x, ground.y, ground.z);
+        let mut positions = [0.0f32; 3 * MAX_SPOTLIGHTS];
         let mut directions = [0.0f32; 3 * MAX_SPOTLIGHTS];
         let mut colors = [0.0f32; 3 * MAX_SPOTLIGHTS];
         for index in 0..count {
+            // The lamps hang in units of the dancer's height; the model has its own units.
+            positions[3 * index..3 * index + 3].copy_from_slice(&(spotlights.positions[index] * framed).to_array());
             directions[3 * index..3 * index + 3].copy_from_slice(&spotlights.directions[index].normalize_or_zero().to_array());
             colors[3 * index..3 * index + 3].copy_from_slice(&spotlights.colors[index].to_array());
         }
         gl.uniform_1_i32(program.get("u_spot_count"), count as i32);
+        gl.uniform_3_f32_slice(program.get("u_spot_position"), &positions);
         gl.uniform_3_f32_slice(program.get("u_spot_direction"), &directions);
         gl.uniform_3_f32_slice(program.get("u_spot_color"), &colors);
+        gl.uniform_2_f32(program.get("u_spot_cone"), spotlights.cone.0, spotlights.cone.1.max(spotlights.cone.0 + 1e-4));
         gl.uniform_1_f32(program.get("u_aspect"), window.aspect);
         for (name, unit) in [
             ("u_joints", UNIT_JOINTS),
@@ -1046,15 +1120,15 @@ impl Gpu {
 
         gl.uniform_1_i32(program.get("u_outline"), 0);
         for draw in &self.opaque {
-            self.draw(gl, model, *draw, false);
+            self.draw(gl, model, *draw, false, view.glow);
         }
         gl.uniform_1_i32(program.get("u_outline"), 1);
         for draw in &self.outlined {
-            self.draw(gl, model, *draw, true);
+            self.draw(gl, model, *draw, true, view.glow);
         }
         gl.uniform_1_i32(program.get("u_outline"), 0);
         for draw in &self.transparent {
-            self.draw(gl, model, *draw, false);
+            self.draw(gl, model, *draw, false, view.glow);
         }
         gl.depth_mask(true);
 
@@ -1068,7 +1142,7 @@ impl Gpu {
         gl.disable(glow::CULL_FACE);
     }
 
-    unsafe fn draw(&self, gl: &glow::Context, model: &Model, draw: Draw, outline: bool) {
+    unsafe fn draw(&self, gl: &glow::Context, model: &Model, draw: Draw, outline: bool, glow: Option<Vec3>) {
         let primitive = &model.primitives[draw.primitive];
         let material = &model.materials[primitive.material];
         let program = &self.model_program;
@@ -1092,7 +1166,12 @@ impl Gpu {
         bind(UNIT_MATCAP, matcap.map(|slot| slot.texture), true, self.black);
         bind(UNIT_OUTLINE, material.outline_width_texture.map(|slot| slot.texture), false, self.white);
 
-        let [r, g, b, a] = material.base_color;
+        // Light strips shine in the color they are given, whatever the other lights do.
+        let glow = glow.filter(|_| material.glow);
+        let [r, g, b, a] = match glow {
+            Some(color) => [color.x, color.y, color.z, material.base_color[3]],
+            None => material.base_color,
+        };
         gl.uniform_4_f32(uniform("u_base_color"), r, g, b, a);
         let [x, y, sx, sy] = material.uv_transform;
         gl.uniform_4_f32(uniform("u_uv_transform"), x, y, sx, sy);
@@ -1121,7 +1200,7 @@ impl Gpu {
             },
         );
         gl.uniform_1_f32(uniform("u_outline_width"), material.outline_width);
-        gl.uniform_1_i32(uniform("u_unlit"), i32::from(material.unlit));
+        gl.uniform_1_i32(uniform("u_unlit"), i32::from(material.unlit || glow.is_some()));
         gl.uniform_1_i32(
             uniform("u_alpha_mode"),
             match material.alpha_mode {
@@ -1250,9 +1329,9 @@ impl Targets {
     }
 }
 
-/// The view-projection matrix and camera position that frame a model standing at the origin.
-fn camera(model: &Model, aspect: f32) -> (Mat4, Vec3) {
-    let height = model.bounds.1.y.max(0.3);
+/// The view-projection matrix and camera position that frame a model `height` tall and `width`
+/// wide standing at the origin.
+fn camera(height: f32, width: f32, aspect: f32) -> (Mat4, Vec3) {
     let bottom = -FOOTROOM * height;
     let top = (1.0 + HEADROOM) * height;
     let frame_height = top - bottom;
@@ -1261,9 +1340,24 @@ fn camera(model: &Model, aspect: f32) -> (Mat4, Vec3) {
     let distance = frame_height / 2.0 / (fov / 2.0).tan();
     let eye = Vec3::new(0.0, center, distance);
     let view = Mat4::look_at_rh(eye, Vec3::new(0.0, center, 0.0), Vec3::Y);
-    let depth = height.max(model.bounds.1.x - model.bounds.0.x) * 1.5;
+    let depth = height.max(width) * 1.5;
     let projection = Mat4::perspective_rh_gl(fov, aspect, (distance - depth).max(0.05), distance + depth);
     (projection * view, eye)
+}
+
+/// Where a point of the stage shows in a picture whose box is `body` on screen: the stage's
+/// units are the dancer's height, and the dancer stands at the origin. `None` behind the camera.
+pub fn project(body: Rect, point: Vec3) -> Option<egui::Pos2> {
+    let (view_projection, _) = camera(1.0, 1.0, body.aspect_ratio());
+    let clip = view_projection * point.extend(1.0);
+    if clip.w <= 1e-4 {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    Some(pos2(
+        body.center().x + ndc.x * body.width() / 2.0,
+        body.center().y - ndc.y * body.height() / 2.0,
+    ))
 }
 
 fn bytes_of(values: &[f32]) -> &[u8] {

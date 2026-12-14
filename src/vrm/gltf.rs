@@ -1,20 +1,26 @@
-//! A small reader for binary glTF (`.glb`) files, the container VRM models use.
+//! A small reader for glTF files: binary `.glb` files, the container VRM models use, and JSON
+//! `.gltf` files with their buffers and images in files beside them or in `data:` URIs.
 //!
-//! Only the parts a VRM model needs are read: nodes, meshes, skins, accessors (including sparse
-//! ones), materials, textures and images embedded in the binary chunk. Everything is bounds
-//! checked, so a broken or hostile file produces an error instead of a panic.
+//! Only the parts a model needs are read: nodes, meshes, skins, accessors (including sparse
+//! ones), materials, textures and images. Everything is bounds checked, so a broken or hostile
+//! file produces an error instead of a panic, and files are only read from the model's own
+//! folder.
 
 use serde::Deserialize;
 use serde_json::Value;
+use std::path::{Component, Path, PathBuf};
 
 const GLB_MAGIC: &[u8; 4] = b"glTF";
 const CHUNK_JSON: u32 = 0x4E4F_534A;
 const CHUNK_BIN: u32 = 0x004E_4942;
+/// Refuse absurdly large buffers and images in files of their own.
+const MAX_RESOURCE_SIZE: u64 = 512 << 20;
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Document {
     pub accessors: Vec<Accessor>,
+    pub buffers: Vec<Buffer>,
     pub buffer_views: Vec<BufferView>,
     pub images: Vec<Image>,
     pub textures: Vec<Texture>,
@@ -62,6 +68,12 @@ pub struct SparseIndices {
 pub struct SparseValues {
     pub buffer_view: usize,
     pub byte_offset: usize,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Buffer {
+    pub uri: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -144,12 +156,17 @@ pub struct Scene {
     pub nodes: Vec<usize>,
 }
 
-/// A parsed `.glb` file: the JSON document and the binary chunk it refers to.
+/// A parsed glTF file: the JSON document and the binary data it refers to.
 pub struct Glb {
     pub doc: Document,
     /// The whole JSON, for the VRM extensions that [`Document`] does not model.
     pub json: Value,
+    /// The first buffer: a `.glb` file's binary chunk.
     pub bin: Vec<u8>,
+    /// The buffers after the first, read by [`Glb::load_external`].
+    pub more_buffers: Vec<Vec<u8>>,
+    /// The images outside the buffers, by image, read by [`Glb::load_external`].
+    pub external_images: Vec<Option<Vec<u8>>>,
 }
 
 impl Glb {
@@ -187,7 +204,71 @@ impl Glb {
             .map_err(|err| format!("The file's JSON is broken: {err}"))?;
         let doc = Document::deserialize(&json)
             .map_err(|err| format!("The file's glTF structure is broken: {err}"))?;
-        Ok(Self { doc, json, bin })
+        Ok(Self {
+            doc,
+            json,
+            bin,
+            more_buffers: Vec::new(),
+            external_images: Vec::new(),
+        })
+    }
+
+    /// Parses a JSON `.gltf` file and reads its buffers and images from `folder`, the file's own
+    /// folder, or from `data:` URIs.
+    pub fn parse_gltf(bytes: &[u8], folder: &Path) -> Result<(Self, Vec<String>), String> {
+        let json: Value =
+            serde_json::from_slice(bytes).map_err(|err| format!("The file's JSON is broken: {err}"))?;
+        if json.pointer("/asset/version").and_then(Value::as_str).is_some_and(|version| !version.starts_with('2')) {
+            return Err(String::from("Only glTF 2.0 files are supported"));
+        }
+        let doc = Document::deserialize(&json)
+            .map_err(|err| format!("The file's glTF structure is broken: {err}"))?;
+        let mut glb = Self {
+            doc,
+            json,
+            bin: Vec::new(),
+            more_buffers: Vec::new(),
+            external_images: Vec::new(),
+        };
+        let problems = glb.load_external(Some(folder))?;
+        Ok((glb, problems))
+    }
+
+    /// Reads the buffers and images that are not inside a `.glb` file: from `data:` URIs, and,
+    /// given the model's folder, from files in it. A missing buffer is an error; images that
+    /// cannot be read are returned as problems.
+    pub fn load_external(&mut self, folder: Option<&Path>) -> Result<Vec<String>, String> {
+        let mut buffers = Vec::new();
+        for (index, buffer) in self.doc.buffers.iter().enumerate() {
+            let data = match &buffer.uri {
+                Some(uri) => read_uri(uri, folder).map_err(|err| format!("Buffer {index}: {err}"))?,
+                None if index == 0 => std::mem::take(&mut self.bin),
+                None => return Err(format!("Buffer {index} has no data")),
+            };
+            buffers.push(data);
+        }
+        if !buffers.is_empty() {
+            self.bin = buffers.remove(0);
+        }
+        self.more_buffers = buffers;
+
+        let mut problems = Vec::new();
+        self.external_images = self
+            .doc
+            .images
+            .iter()
+            .map(|image| {
+                let uri = image.uri.as_ref().filter(|_| image.buffer_view.is_none())?;
+                match read_uri(uri, folder) {
+                    Ok(bytes) => Some(bytes),
+                    Err(err) => {
+                        problems.push(err);
+                        None
+                    }
+                }
+            })
+            .collect();
+        Ok(problems)
     }
 
     /// The bytes of a buffer view in the binary chunk.
@@ -197,15 +278,19 @@ impl Glb {
             .buffer_views
             .get(index)
             .ok_or_else(|| format!("Buffer view {index} does not exist"))?;
-        if view.buffer != 0 {
-            return Err(String::from("Only models with all data inside the file are supported"));
-        }
+        let buffer = match view.buffer {
+            0 => &self.bin,
+            other => self
+                .more_buffers
+                .get(other - 1)
+                .ok_or_else(|| format!("Buffer view {index} uses buffer {other}, which was not read"))?,
+        };
         let end = view
             .byte_offset
             .checked_add(view.byte_length)
-            .filter(|&end| end <= self.bin.len())
+            .filter(|&end| end <= buffer.len())
             .ok_or_else(|| format!("Buffer view {index} lies outside the file"))?;
-        Ok((&self.bin[view.byte_offset..end], view.byte_stride))
+        Ok((&buffer[view.byte_offset..end], view.byte_stride))
     }
 
     /// Reads an accessor as floats, `components` per element (normalized integers become 0..1 or
@@ -320,9 +405,102 @@ impl Glb {
             .ok_or_else(|| format!("Image {index} does not exist"))?;
         match image.buffer_view {
             Some(view) => Ok(self.view(view)?.0),
-            None => Err(format!("Image {index} is not stored inside the file")),
+            None => self
+                .external_images
+                .get(index)
+                .and_then(Option::as_deref)
+                .ok_or_else(|| format!("Image {index} is not stored inside the file")),
         }
     }
+}
+
+/// The bytes a URI in a glTF file points to: a `data:` URI's, or a file's in `folder`. Only
+/// relative paths that stay inside the folder are followed.
+fn read_uri(uri: &str, folder: Option<&Path>) -> Result<Vec<u8>, String> {
+    if let Some(data) = uri.strip_prefix("data:") {
+        let (header, payload) = data.split_once(',').ok_or("A data URI has no data")?;
+        return if header.ends_with(";base64") {
+            decode_base64(payload).ok_or_else(|| String::from("A data URI is not valid base64"))
+        } else {
+            Ok(percent_decode(payload).into_bytes())
+        };
+    }
+    let folder = folder.ok_or_else(|| format!("{uri} is not inside the file"))?;
+    let path = relative_path(uri).ok_or_else(|| format!("{uri} is not a file next to the model"))?;
+    let path = folder.join(path);
+    let size = std::fs::metadata(&path).map_err(|err| format!("Could not read {}: {err}", path.display()))?.len();
+    if size > MAX_RESOURCE_SIZE {
+        return Err(format!("{} is too large to load", path.display()));
+    }
+    std::fs::read(&path).map_err(|err| format!("Could not read {}: {err}", path.display()))
+}
+
+/// A URI reference as a relative path, if it is one that stays inside its folder: no scheme, no
+/// root, no `..`.
+fn relative_path(uri: &str) -> Option<PathBuf> {
+    let uri = uri.split(['?', '#']).next().unwrap_or_default();
+    if uri.is_empty() || uri.contains(':') || uri.starts_with('/') || uri.starts_with('\\') {
+        return None;
+    }
+    let decoded = percent_decode(uri);
+    let path = PathBuf::from(decoded.replace('\\', "/"));
+    path.components()
+        .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+        .then_some(path)
+}
+
+/// Decodes `%XX` escapes; anything malformed is kept as it is.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
+            if let Some(value) = hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+                out.push(value);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Decodes standard base64, ignoring whitespace. `None` if it is not valid.
+pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let mut buffer = 0u32;
+    let mut bits = 0;
+    let mut padding = 0;
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => {
+                padding += 1;
+                continue;
+            }
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        if padding > 0 {
+            return None;
+        }
+        buffer = buffer << 6 | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    (padding <= 2).then_some(out)
 }
 
 #[allow(clippy::too_many_arguments)]

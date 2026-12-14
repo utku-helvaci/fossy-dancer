@@ -131,6 +131,10 @@ pub struct DancerParams {
     /// The color of each chord, by its place on the chord wheel.
     #[persist = "chord-colors"]
     pub chord_colors: Arc<RwLock<ChordColors>>,
+    /// The podium the dancer stands on when it has one: [`crate::podium::BUILTIN_PODIUM`] or a
+    /// podium file's id.
+    #[persist = "podium"]
+    pub podium: Arc<RwLock<String>>,
 
     #[id = "move"]
     pub dance_move: IntParam,
@@ -180,6 +184,9 @@ pub struct DancerParams {
     /// The chords' colors light the dancer.
     #[id = "spotlights"]
     pub spotlights: BoolParam,
+    /// The dancer stands on a podium.
+    #[id = "podium"]
+    pub show_podium: BoolParam,
 }
 
 impl DancerParams {
@@ -198,6 +205,7 @@ impl DancerParams {
             })),
             midi_channels: Arc::new(AtomicU16::new(ALL_MIDI_CHANNELS)),
             chord_colors: Arc::new(RwLock::new(ChordColors::default())),
+            podium: Arc::new(RwLock::new(crate::podium::BUILTIN_PODIUM.to_owned())),
 
             dance_move: IntParam::new(
                 "Move",
@@ -256,6 +264,7 @@ impl DancerParams {
             show_wheel: BoolParam::new("Chord wheel", false).non_automatable(),
             show_spectrogram: BoolParam::new("Spectrogram", false).non_automatable(),
             spotlights: BoolParam::new("Spotlights", false),
+            show_podium: BoolParam::new("Podium", false).non_automatable(),
         }
     }
 
@@ -276,6 +285,14 @@ impl DancerParams {
 
     pub fn chord_colors(&self) -> ChordColors {
         self.chord_colors.read().map(|colors| colors.clone()).unwrap_or_default()
+    }
+
+    /// The podium chosen, whether or not one is shown.
+    pub fn selected_podium(&self) -> String {
+        self.podium
+            .read()
+            .map(|id| id.clone())
+            .unwrap_or_else(|_| crate::podium::BUILTIN_PODIUM.to_owned())
     }
 
     pub fn selected_dancer(&self) -> String {
@@ -301,6 +318,21 @@ mod tests {
         reloaded.deserialize_fields(&saved);
         assert_eq!(reloaded.midi_channels.load(Ordering::Relaxed), 1 << 9);
         assert!(has_midi_channel(1 << 9, 9) && !has_midi_channel(1 << 9, 0));
+    }
+
+    #[test]
+    fn the_podium_is_saved_with_the_project() {
+        let params = DancerParams::new(Arc::new(SharedState::default()));
+        assert_eq!(params.selected_podium(), crate::podium::BUILTIN_PODIUM);
+        *params.podium.write().unwrap() = String::from("Neon stage/scene.gltf");
+        params.desktop.write().unwrap().podium = true;
+        let saved = params.serialize_fields();
+
+        let reloaded = DancerParams::new(Arc::new(SharedState::default()));
+        reloaded.deserialize_fields(&saved);
+        assert_eq!(reloaded.selected_podium(), "Neon stage/scene.gltf");
+        assert!(reloaded.desktop_settings().podium);
+        assert!(!reloaded.desktop_settings().spotlights);
     }
 
     #[test]

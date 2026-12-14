@@ -14,6 +14,7 @@ pub mod humanoid;
 pub mod material;
 mod mmd;
 mod mmd_format;
+mod obj;
 pub mod model;
 pub mod motion;
 pub mod performer;

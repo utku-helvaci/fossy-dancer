@@ -74,6 +74,8 @@ pub struct SharedState {
     harmony: AtomicU64,
     /// The notes heard over time, for the spectrogram.
     pub spectrum: Spectrum,
+    /// Set while the desktop dancer shows spotlights, which need the harmony analysis.
+    pub desktop_lights: AtomicBool,
 }
 
 impl Default for SharedState {
@@ -97,6 +99,7 @@ impl Default for SharedState {
             harmony_moves: std::array::from_fn(|_| AtomicUsize::new(0)),
             harmony: AtomicU64::new(0),
             spectrum: Spectrum::default(),
+            desktop_lights: AtomicBool::new(false),
         }
     }
 }

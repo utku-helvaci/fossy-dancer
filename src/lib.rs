@@ -6,6 +6,7 @@ use nih_plug::prelude::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+mod archive;
 mod beat;
 mod builtin;
 mod catalog;
@@ -13,10 +14,13 @@ mod chord_view;
 mod chords;
 mod dancer;
 mod desktop;
+mod download;
 mod editor;
 mod guide;
 mod harmony;
+mod lights;
 mod params;
+mod podium;
 mod sheet;
 mod shared;
 mod stage;
@@ -204,7 +208,7 @@ impl Plugin for FossyDancer {
 
         // Listen before the audio may be muted below.
         let seconds = (buffer.samples() as f64 / self.sample_rate) as f32;
-        let harmony_wanted = self.params.harmony_wanted();
+        let harmony_wanted = self.params.harmony_wanted() || self.shared.desktop_lights.load(Ordering::Relaxed);
         self.listen(audio_channels.pick(buffer.as_slice_immutable()), seconds, follow_harmony, harmony_wanted);
 
         // The buffer already holds the input, so leaving it alone passes the audio through.

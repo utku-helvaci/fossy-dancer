@@ -15,6 +15,8 @@ const MOTION_EXTENSIONS: [&str; 4] = ["vmd", "vrma", "bvh", "fbx"];
 const MMD_EXTENSIONS: [&str; 2] = ["pmx", "pmd"];
 /// How many levels of subfolders of a dancer folder are searched.
 const MAX_SCAN_DEPTH: usize = 2;
+/// Podiums: any glTF scene, OBJ files, and MMD models.
+pub const PODIUM_EXTENSIONS: [&str; 6] = ["glb", "gltf", "vrm", "obj", "pmx", "pmd"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -130,6 +132,97 @@ fn system_dancer_dirs() -> Vec<PathBuf> {
             .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join("fossy-dancer").join("dancers"))
             .collect()
+    }
+}
+
+/// The folder for the user's podiums, next to the dancers: `podiums` in [`app_data_dir`].
+pub fn user_podium_dir() -> PathBuf {
+    app_data_dir().join("podiums")
+}
+
+/// Folders searched for podiums, in priority order: those listed in `$FOSSY_PODIUM_PATH`, then
+/// [`user_podium_dir`], then `podiums` beside each shared dancer folder.
+pub fn podium_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("FOSSY_PODIUM_PATH")
+        .map(|paths| std::env::split_paths(&paths).filter(|path| !path.as_os_str().is_empty()).collect())
+        .unwrap_or_default();
+    dirs.push(user_podium_dir());
+    dirs.extend(system_dancer_dirs().into_iter().filter_map(|dir| Some(dir.parent()?.join("podiums"))));
+    dirs
+}
+
+/// A podium model found in a podium folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodiumEntry {
+    /// What a project stores: the file's path inside its podium folder, with `/` between
+    /// folders, like `Round.glb` or `Neon stage/scene.gltf`.
+    pub id: String,
+    pub path: PathBuf,
+}
+
+impl PodiumEntry {
+    /// The file's name, or its folder's for files with a name that says nothing, like
+    /// `scene.gltf`.
+    pub fn label(&self) -> String {
+        podium_label(&self.id)
+    }
+}
+
+/// The name to show for a podium id.
+pub fn podium_label(id: &str) -> String {
+    let path = Path::new(id);
+    let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let generic = matches!(stem.to_lowercase().as_str(), "scene" | "model" | "untitled" | "mesh");
+    let folder = path.parent().and_then(|parent| parent.file_name()).map(|name| name.to_string_lossy().into_owned());
+    match folder {
+        Some(folder) if generic => folder,
+        _ => stem,
+    }
+    .replace('_', " ")
+}
+
+/// Every podium file in the podium folders. Of two with the same id, the one found first wins.
+pub fn podiums() -> Vec<PodiumEntry> {
+    podiums_in(&podium_dirs())
+}
+
+fn podiums_in(dirs: &[PathBuf]) -> Vec<PodiumEntry> {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    for dir in dirs {
+        let mut files = Vec::new();
+        collect_podiums(dir, 0, &mut files);
+        files.sort_by_cached_key(|path| path.to_string_lossy().to_lowercase());
+        for path in files {
+            let Ok(relative) = path.strip_prefix(dir) else {
+                continue;
+            };
+            let id = relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            if seen.insert(id.clone()) {
+                entries.push(PodiumEntry { id, path });
+            }
+        }
+    }
+    entries
+}
+
+fn collect_podiums(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            if depth < MAX_SCAN_DEPTH {
+                collect_podiums(&path, depth + 1, files);
+            }
+        } else if has_extension(&path, &PODIUM_EXTENSIONS) {
+            files.push(path);
+        }
     }
 }
 
@@ -336,6 +429,27 @@ mod tests {
         let kinds: Vec<Kind> = entries.iter().map(DancerEntry::kind).collect();
         assert_eq!(kinds, vec![Kind::Builtin, Kind::Sheet, Kind::Model, Kind::Sheet]);
         assert_eq!(entries[2].label(), "Other (3D)");
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn podiums_are_found_in_nested_folders_with_readable_names() {
+        let root = std::env::temp_dir().join(format!("fossy-dancer-podiums-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Neon_stage").join("textures")).unwrap();
+        std::fs::create_dir_all(root.join("Otachidai")).unwrap();
+        std::fs::write(root.join("Round.GLB"), "").unwrap();
+        std::fs::write(root.join("Neon_stage").join("scene.gltf"), "").unwrap();
+        std::fs::write(root.join("Neon_stage").join("scene.bin"), "").unwrap();
+        std::fs::write(root.join("Neon_stage").join("textures").join("floor.png"), "").unwrap();
+        std::fs::write(root.join("Otachidai").join("otachidai.pmx"), "").unwrap();
+        std::fs::write(root.join("notes.txt"), "").unwrap();
+
+        let entries = podiums_in(&[root.clone(), root.clone()]);
+        let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(ids, ["Neon_stage/scene.gltf", "Otachidai/otachidai.pmx", "Round.GLB"]);
+        let labels: Vec<String> = entries.iter().map(PodiumEntry::label).collect();
+        assert_eq!(labels, ["Neon stage", "otachidai", "Round"]);
 
         std::fs::remove_dir_all(&root).unwrap();
     }
