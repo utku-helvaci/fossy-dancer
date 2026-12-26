@@ -5,7 +5,8 @@
 //!
 //! - Chords are recognized by matching the sounding pitch classes against chord templates
 //!   (triads, suspended and seventh chords), favoring the bass note as the root and chords that
-//!   belong to the key.
+//!   belong to the key. A new chord has to gather evidence before it takes over, so the moment
+//!   between two chords and passing notes do not count as chords.
 //! - The key comes from how long each pitch class sounded over the last half minute or so,
 //!   correlated with the Krumhansl–Kessler key profiles.
 //! - From audio, the pitch classes come from the energy at each note's frequency between C3
@@ -194,58 +195,137 @@ impl Key {
 
 /// Below this share of the strongest pitch class, a note does not count as sounding.
 const PRESENT: f32 = 0.2;
-/// Score lost for each chord note that does not sound.
-const MISSING: f32 = 0.5;
-/// Score lost per unit of weight on notes outside the chord.
-const EXTRA: f32 = 0.6;
-/// Score gained when the bass note is the root.
-const BASS_ROOT: f32 = 0.4;
-/// Score gained when every chord note belongs to the key.
-const IN_KEY: f32 = 0.3;
-/// The lowest score that still counts as a chord.
-const MIN_SCORE: f32 = 1.2;
+/// The number of chords told apart: every quality on every root.
+const CHORDS: usize = Quality::ALL.len() * 12;
+/// How much worse than a plain major or minor triad the other chords are rated, in the order of
+/// [`Quality::ALL`], so that a stray note does not turn a triad into something fancier: for MIDI
+/// notes, and for audio, where melodies and overtones blur the picture.
+const MIDI_RARITY: Rarity = [0.0, 0.0, 0.03, 0.08, 0.05, 0.03, 0.03, 0.03];
+const AUDIO_RARITY: Rarity = [0.0, 0.0, 0.05, 0.15, 0.1, 0.02, 0.09, 0.06];
+type Rarity = [f32; Quality::ALL.len()];
+/// How much better a chord is rated when the bass plays its root, and when all of its notes
+/// belong to the key.
+const BASS_ROOT: f32 = 0.06;
+const IN_KEY: f32 = 0.03;
+/// The rating a first chord has to beat, and the lowest that still counts as a chord.
+const FIRST_FIT: f32 = 0.5;
 
-/// The chord that best explains `profile`, if any does. `bass` is the pitch class of the
-/// lowest note, when known.
-pub fn recognize(profile: &Profile, bass: Option<u8>, key: Option<Key>) -> Option<Chord> {
+/// How well every chord explains some music, by [`chord_at`] index: 1 for exactly its notes and
+/// no others.
+type Fits = [f32; CHORDS];
+
+fn chord_at(index: usize) -> Chord {
+    Chord {
+        root: (index % 12) as u8,
+        quality: Quality::ALL[index / 12],
+    }
+}
+
+/// How well each chord explains `profile`: the cosine of the angle between the two. `bass` says
+/// how strongly the bass plays each pitch class, from 0 to 1.
+fn fits(profile: &Profile, bass: &Profile, key: Option<Key>, rarity: &Rarity) -> Fits {
+    let length = profile.iter().map(|weight| weight * weight).sum::<f32>().sqrt();
+    if length <= 0.0 {
+        return [0.0; CHORDS];
+    }
+    std::array::from_fn(|index| {
+        let chord = chord_at(index);
+        let (mut inside, mut notes, mut in_key) = (0.0, 0.0f32, true);
+        for tone in chord.tones() {
+            inside += profile[tone];
+            notes += 1.0;
+            in_key &= key.is_some_and(|key| key.contains(tone));
+        }
+        let mut fit = inside / (length * notes.sqrt()) - rarity[index / 12];
+        fit += BASS_ROOT * bass[usize::from(chord.root)];
+        if in_key {
+            fit += IN_KEY;
+        }
+        fit
+    })
+}
+
+/// A bass playing only `pitch_class`, if any.
+fn bass_on(pitch_class: Option<u8>) -> Profile {
+    let mut bass = [0.0; 12];
+    if let Some(pitch_class) = pitch_class {
+        bass[usize::from(pitch_class % 12)] = 1.0;
+    }
+    bass
+}
+
+/// How many pitch classes sound.
+fn sounding(profile: &Profile) -> usize {
     let strongest = profile.iter().copied().fold(0.0f32, f32::max);
-    if strongest <= 0.0 {
-        return None;
-    }
-    let weights = profile.map(|weight| weight / strongest);
-    if weights.iter().filter(|&&weight| weight >= PRESENT).count() < 2 {
-        return None;
-    }
-    let total: f32 = weights.iter().sum();
+    profile.iter().filter(|&&weight| weight > 0.0 && weight >= PRESENT * strongest).count()
+}
 
-    let mut best: Option<(f32, Chord)> = None;
-    for quality in Quality::ALL {
-        for root in 0..12u8 {
-            let chord = Chord { root, quality };
-            let mut inside = 0.0;
-            let mut score = 0.0;
-            let mut in_key = true;
-            for tone in chord.tones() {
-                inside += weights[tone];
-                score += weights[tone];
-                if weights[tone] < PRESENT {
-                    score -= MISSING;
-                }
-                in_key &= key.is_some_and(|key| key.contains(tone));
-            }
-            score -= EXTRA * (total - inside);
-            if bass == Some(root) {
-                score += BASS_ROOT;
-            }
-            if in_key {
-                score += IN_KEY;
-            }
-            if score >= MIN_SCORE && best.map_or(true, |(best, _)| score > best) {
-                best = Some((score, chord));
-            }
+/// The chord that best explains `profile`, if any does.
+#[cfg(test)]
+fn recognize(profile: &Profile, bass: Option<u8>, key: Option<Key>) -> Option<Chord> {
+    if sounding(profile) < 2 {
+        return None;
+    }
+    let fits = fits(profile, &bass_on(bass), key, &MIDI_RARITY);
+    let best = (0..CHORDS).max_by(|&a, &b| fits[a].total_cmp(&fits[b]))?;
+    (fits[best] >= 0.7).then(|| chord_at(best))
+}
+
+/// Evidence wears off with this time constant, in seconds.
+const EVIDENCE_FADE: f32 = 1.0;
+/// Chords that explain the music only this much better than the current one gather no evidence.
+const EVIDENCE_MARGIN: f32 = 0.03;
+
+/// Decides when the chord has changed. Each chord gathers evidence for as long as it explains
+/// the music better than the current one does, and faster the more it does so; the first with
+/// enough takes over. A clear change shows at once, while passing notes and the moment between
+/// two chords, when notes of both sound, do not make a chord of their own.
+#[derive(Debug, Clone)]
+struct Judge {
+    chord: Option<usize>,
+    evidence: Fits,
+}
+
+impl Default for Judge {
+    fn default() -> Self {
+        Self {
+            chord: None,
+            evidence: [0.0; CHORDS],
         }
     }
-    best.map(|(_, chord)| chord)
+}
+
+impl Judge {
+    fn chord(&self) -> Option<Chord> {
+        self.chord.map(chord_at)
+    }
+
+    /// Weighs `dt` seconds of music. `needed` is the evidence a new chord needs: how much
+    /// better it has to explain the music, times for how long. Returns whether the chord
+    /// changed.
+    fn weigh(&mut self, fits: &Fits, dt: f32, needed: f32) -> bool {
+        let current = self.chord.map_or(FIRST_FIT, |chord| fits[chord]);
+        let fade = (-dt / EVIDENCE_FADE).exp();
+        let (mut best, mut strongest) = (0, 0.0f32);
+        for (index, evidence) in self.evidence.iter_mut().enumerate() {
+            *evidence = (*evidence * fade + (fits[index] - current - EVIDENCE_MARGIN) * dt).max(0.0);
+            strongest = strongest.max(*evidence);
+            if fits[index] > fits[best] {
+                best = index;
+            }
+        }
+        // The chord that fits now has to be one with the evidence, so that what is left of a
+        // passing one does not win late.
+        let changed = self.chord != Some(best)
+            && fits[best] >= FIRST_FIT
+            && self.evidence[best] >= needed
+            && self.evidence[best] >= 0.8 * strongest;
+        if changed {
+            self.chord = Some(best);
+            self.evidence = [0.0; CHORDS];
+        }
+        changed
+    }
 }
 
 /// Key profiles by Krumhansl and Kessler: how well each pitch class fits a major or minor key,
@@ -348,40 +428,125 @@ fn correlation(a: &Profile, b: &Profile) -> f32 {
 }
 
 /// After their note-off, notes fade out with this time constant in seconds, so short and
-/// arpeggiated notes still count towards the chord.
-const NOTE_FADE: f32 = 0.4;
+/// arpeggiated notes still count towards the chord. Notes the sustain pedal holds fade slower.
+const NOTE_FADE: f32 = 0.8;
+const PEDAL_FADE: f32 = 2.0;
 /// Released notes count this much less than held ones.
-const RELEASED_WEIGHT: f32 = 0.6;
+const RELEASED_WEIGHT: f32 = 0.8;
+/// The notes of a chord start within this many seconds of each other.
+const CHORD_SPREAD: f32 = 0.12;
+/// A note that joins a chord already held is melody at first and counts this much; within
+/// [`MELODY_SECONDS`] it becomes part of the chord.
+const MELODY_WEIGHT: f32 = 0.35;
+const MELODY_SECONDS: f32 = 1.2;
+/// A note this many semitones below the one before is a bass note, not the next of a run.
+const BASS_LEAP: u8 = 7;
 
 /// The notes sounding on the MIDI input.
 #[derive(Debug, Clone)]
 struct MidiNotes {
+    /// How much each held note counts, by how hard it was played; 0 when it is not held.
     held: [f32; 128],
+    /// How long each held note has been held, in seconds.
+    age: [f32; 128],
+    /// Held notes that came after a chord was complete: a melody over it.
+    melody: [bool; 128],
+    /// What is left of released notes, and which of them the sustain pedal holds.
     fading: [f32; 128],
+    pedalled: [bool; 128],
+    pedal: bool,
+    /// For how long three pitch classes or more have been held.
+    chord_held: f32,
+    /// For how long the latest chord played over a held one has been on.
+    since_chord: f32,
+    /// The latest note, and the latest bass note.
+    latest: Option<u8>,
+    bass: Option<u8>,
+    /// The bass note to follow once the current one, still held, is let go.
+    next_bass: Option<u8>,
 }
 
 impl Default for MidiNotes {
     fn default() -> Self {
         Self {
             held: [0.0; 128],
+            age: [0.0; 128],
+            melody: [false; 128],
             fading: [0.0; 128],
+            pedalled: [false; 128],
+            pedal: false,
+            chord_held: 0.0,
+            since_chord: CHORD_SPREAD,
+            latest: None,
+            bass: None,
+            next_bass: None,
         }
     }
 }
 
 impl MidiNotes {
     fn note_on(&mut self, note: u8, velocity: f32) {
-        if let Some(held) = self.held.get_mut(usize::from(note)) {
-            // Soft notes still count.
-            *held = 0.5 + 0.5 * velocity.clamp(0.0, 1.0);
+        let index = usize::from(note);
+        if index >= 128 {
+            return;
+        }
+        // The bass moved on: what is left of the notes before belongs to the last chord.
+        let leaps_down = self.latest.is_some_and(|latest| latest >= note.saturating_add(BASS_LEAP));
+        let mut below = (0..note).filter(|&lower| self.held[usize::from(lower)] > 0.0);
+        match below.next() {
+            None if leaps_down || self.bass.map_or(true, |bass| note < bass) => {
+                if self.bass.is_some_and(|bass| bass % 12 != note % 12) {
+                    self.fading = [0.0; 128];
+                }
+                self.bass = Some(note);
+                self.next_bass = None;
+            }
+            // Played legato: the last bass note is still held.
+            Some(lower) if leaps_down && self.bass == Some(lower) && below.next().is_none() => {
+                self.next_bass = Some(note);
+            }
+            _ => {}
+        }
+        self.latest = Some(note);
+
+        // Soft notes still count.
+        self.held[index] = 0.5 + 0.5 * velocity.clamp(0.0, 1.0);
+        self.age[index] = 0.0;
+        self.fading[index] = 0.0;
+        self.melody[index] = self.chord_held > CHORD_SPREAD && self.since_chord >= CHORD_SPREAD;
+        // Three notes together are the next chord, played while the last is still held.
+        let together = |notes: &Self, index: usize| notes.melody[index] && notes.held[index] > 0.0 && notes.age[index] < CHORD_SPREAD;
+        if (0..128).filter(|&index| together(self, index)).count() >= 3 {
+            for index in 0..128 {
+                if together(self, index) {
+                    self.melody[index] = false;
+                }
+            }
+            self.since_chord = 0.0;
         }
     }
 
     fn note_off(&mut self, note: u8) {
         let note = usize::from(note);
-        if note < 128 {
-            self.fading[note] = self.fading[note].max(self.held[note]);
+        if note < 128 && self.held[note] > 0.0 {
+            // A melody note is gone when it ends.
+            self.fading[note] = if self.melody[note] { MELODY_WEIGHT * self.held[note] } else { self.held[note] };
+            self.pedalled[note] = self.pedal;
             self.held[note] = 0.0;
+            if self.bass == Some(note as u8) {
+                if let Some(next) = self.next_bass.take().filter(|&next| self.held[usize::from(next)] > 0.0) {
+                    self.fading = [0.0; 128];
+                    self.bass = Some(next);
+                }
+            }
+        }
+    }
+
+    /// The sustain pedal goes down or up.
+    fn pedal(&mut self, down: bool) {
+        self.pedal = down;
+        if !down {
+            self.pedalled = [false; 128];
         }
     }
 
@@ -390,32 +555,63 @@ impl MidiNotes {
     }
 
     fn advance(&mut self, dt: f32) {
-        let fade = (-dt / NOTE_FADE).exp();
-        for weight in &mut self.fading {
-            *weight = if *weight * fade < 0.02 { 0.0 } else { *weight * fade };
+        let (fade, pedal_fade) = ((-dt / NOTE_FADE).exp(), (-dt / PEDAL_FADE).exp());
+        for note in 0..128 {
+            if self.held[note] > 0.0 {
+                self.age[note] += dt;
+            }
+            let left = self.fading[note] * if self.pedalled[note] { pedal_fade } else { fade };
+            self.fading[note] = if left < 0.02 { 0.0 } else { left };
         }
+        self.since_chord += dt;
+        self.chord_held = if sounding(&self.held_profile()) >= 3 { self.chord_held + dt } else { 0.0 };
     }
 
     fn weight(&self, note: usize) -> f32 {
-        self.held[note].max(RELEASED_WEIGHT * self.fading[note])
+        let released = if self.pedalled[note] { 1.0 } else { RELEASED_WEIGHT };
+        self.held[note].max(released * self.fading[note])
     }
 
     fn sounding(&self) -> bool {
         (0..128).any(|note| self.weight(note) > 0.0)
     }
 
-    /// The pitch classes sounding (octave doublings count once), and the pitch class of the
-    /// bass: the lowest held note, or without one the lowest note still fading out.
-    fn profile(&self) -> (Profile, Option<u8>) {
+    /// The pitch classes of the held notes, a melody over a chord counting less.
+    fn held_profile(&self) -> Profile {
         let mut profile = [0.0f32; 12];
         for note in 0..128 {
-            profile[note % 12] = profile[note % 12].max(self.weight(note));
+            let part = if self.melody[note] {
+                MELODY_WEIGHT + (1.0 - MELODY_WEIGHT) * (self.age[note] / MELODY_SECONDS).min(1.0).powi(2)
+            } else {
+                1.0
+            };
+            profile[note % 12] = profile[note % 12].max(self.held[note] * part);
         }
-        let bass = (0..128)
-            .find(|&note| self.held[note] > 0.0)
-            .or_else(|| (0..128).find(|&note| self.weight(note) >= 0.25))
-            .map(|note| (note % 12) as u8);
-        (profile, bass)
+        profile
+    }
+
+    /// The pitch classes that make the chord (octave doublings count once), the pitch class of
+    /// the bass, and whether the held notes make a chord by themselves. If they do, only they
+    /// count, together with a bass note just let go; otherwise the notes fading out help.
+    fn profile(&self) -> (Profile, Option<u8>, bool) {
+        let mut profile = self.held_profile();
+        let complete = sounding(&profile) >= 3;
+        let lowest_held = (0..128).find(|&note| self.held[note] > 0.0);
+        let bass = self
+            .bass
+            .map(usize::from)
+            .filter(|&bass| self.weight(bass) >= 0.15 && lowest_held.map_or(true, |lowest| bass <= lowest));
+        if complete {
+            if let Some(bass) = bass {
+                profile[bass % 12] = profile[bass % 12].max(self.weight(bass));
+            }
+        } else {
+            for note in 0..128 {
+                profile[note % 12] = profile[note % 12].max(self.weight(note));
+            }
+        }
+        let bass = bass.or(lowest_held).or_else(|| (0..128).find(|&note| self.weight(note) >= 0.25));
+        (profile, bass.map(|note| (note % 12) as u8), complete)
     }
 }
 
@@ -425,9 +621,26 @@ const ANALYSIS_RATE: f32 = 11_025.0;
 const WINDOW: usize = 2048;
 /// Samples between analyses, about 0.09 s.
 const HOP: usize = 1024;
-/// The notes measured: C3 to B6. The spectrogram shows them too.
+/// The notes chords are heard in: C3 to B6. The spectrogram shows them too.
 pub const LOWEST_NOTE: usize = 48;
 pub const NOTES: usize = 48;
+/// The notes measured: an octave more below, for the bass.
+const LOWEST_MEASURED: usize = 36;
+const MEASURED: usize = LOWEST_NOTE + NOTES - LOWEST_MEASURED;
+/// The bass plays below this note, C4.
+const BASS_BELOW: usize = 60;
+/// From this note up, C6, melodies and overtones prevail, so notes count less.
+const TREBLE_FROM: usize = 84;
+const TREBLE_WEIGHT: f32 = 0.3;
+/// How much of a note's level shows up again as its overtones, this many semitones above it, in
+/// other pitch classes: the third harmonic, a twelfth up, and the fifth, two octaves and a third
+/// up. They are taken off the notes there.
+const OVERTONES: [(usize, f32); 2] = [(19, 0.2), (28, 0.1)];
+/// Loudness counts on a logarithmic scale, so soft inner voices matter next to a loud melody:
+/// notes this many times softer than the loudest just begin to count.
+const LOUDNESS_RANGE: f32 = 100.0;
+/// This share of the average pitch class is taken for noise and drums.
+const NOISE: f32 = 0.6;
 /// Quieter audio (RMS, full scale = 1) is not analyzed.
 const SILENCE: f32 = 0.003;
 
@@ -480,13 +693,14 @@ struct AudioChroma {
     since_analysis: usize,
     window: Vec<f32>,
     scratch: Vec<f32>,
-    /// `2 cos ω` for each note, for the Goertzel filters.
-    coefficients: [f32; NOTES],
+    /// `2 cos ω` for each note measured, for the Goertzel filters.
+    coefficients: [f32; MEASURED],
     /// How loud each note was in the latest analysis, as the amplitude of a sine (1 is full
     /// scale).
-    levels: [f32; NOTES],
-    /// The latest pitch classes, or `None` while it is quiet.
-    profile: Option<Profile>,
+    levels: [f32; MEASURED],
+    /// The latest pitch classes and how strongly the bass plays each, or `None` while it is
+    /// quiet.
+    profile: Option<(Profile, Profile)>,
 }
 
 impl AudioChroma {
@@ -506,17 +720,17 @@ impl AudioChroma {
                 .collect(),
             scratch: vec![0.0; WINDOW],
             coefficients: std::array::from_fn(|i| {
-                let frequency = 440.0 * 2f32.powf((LOWEST_NOTE + i) as f32 / 12.0 - 69.0 / 12.0);
+                let frequency = 440.0 * 2f32.powf((LOWEST_MEASURED + i) as f32 / 12.0 - 69.0 / 12.0);
                 2.0 * (TAU * frequency / rate).cos()
             }),
-            levels: [0.0; NOTES],
+            levels: [0.0; MEASURED],
             profile: None,
         }
     }
 
     /// Forgets what was heard, while no audio comes in.
     fn quiet(&mut self) {
-        self.levels = [0.0; NOTES];
+        self.levels = [0.0; MEASURED];
         self.profile = None;
     }
 
@@ -545,8 +759,7 @@ impl AudioChroma {
             *sample = value * window;
         }
 
-        let mut chroma = [0.0f32; 12];
-        for (note, coefficient) in self.coefficients.iter().enumerate() {
+        for (level, coefficient) in self.levels.iter_mut().zip(&self.coefficients) {
             let (mut previous, mut before) = (0.0f32, 0.0f32);
             for &sample in &self.scratch {
                 let current = sample + coefficient * previous - before;
@@ -555,19 +768,40 @@ impl AudioChroma {
             }
             let magnitude = (previous * previous + before * before - coefficient * previous * before).max(0.0).sqrt();
             // A Hann-windowed sine of amplitude 1 measures a quarter of the window.
-            self.levels[note] = magnitude * 4.0 / WINDOW as f32;
-            chroma[(LOWEST_NOTE + note) % 12] += magnitude;
+            *level = magnitude * 4.0 / WINDOW as f32;
         }
-        if (power / WINDOW as f32).sqrt() < SILENCE {
-            self.profile = None;
-            return;
-        }
-        // Drums and noise lift every pitch class alike: keep what stands out, and sharpen it.
-        let mean = chroma.iter().sum::<f32>() / 12.0;
-        let chroma = chroma.map(|value| (value - mean).max(0.0));
-        let strongest = chroma.iter().copied().fold(0.0f32, f32::max);
-        self.profile = (strongest > 0.0).then(|| chroma.map(|value| (value / strongest).powi(2)));
+        self.profile = ((power / WINDOW as f32).sqrt() >= SILENCE).then(|| pitch_classes(&self.levels));
     }
+}
+
+/// The pitch classes in the measured notes, and how strongly the bass plays each, from 0 to 1.
+fn pitch_classes(levels: &[f32; MEASURED]) -> (Profile, Profile) {
+    let loudest = levels[LOWEST_NOTE - LOWEST_MEASURED..].iter().copied().fold(1e-5f32, f32::max);
+    let (mut profile, mut bass) = ([0.0f32; 12], [0.0f32; 12]);
+    for (index, level) in levels.iter().enumerate() {
+        let mut level = *level;
+        for (above, amount) in OVERTONES {
+            if let Some(below) = index.checked_sub(above) {
+                level -= amount * levels[below];
+            }
+        }
+        let loudness = (LOUDNESS_RANGE * level.max(0.0) / loudest).ln_1p();
+        let note = LOWEST_MEASURED + index;
+        if note >= LOWEST_NOTE {
+            profile[note % 12] += loudness * if note >= TREBLE_FROM { TREBLE_WEIGHT } else { 1.0 };
+        }
+        if note < BASS_BELOW {
+            bass[note % 12] += loudness;
+        }
+    }
+    // Drums and noise lift every pitch class alike: keep what stands out.
+    let above = |values: Profile, share: f32| {
+        let mean = values.iter().sum::<f32>() / 12.0;
+        let values = values.map(|value| (value - share * mean).max(0.0));
+        let strongest = values.iter().copied().fold(1e-9f32, f32::max);
+        values.map(|value| value / strongest)
+    };
+    (above(profile, NOISE), above(bass, 1.0))
 }
 
 /// Where the harmony comes from.
@@ -637,9 +871,11 @@ impl Reading {
 
 /// MIDI notes count as the source for this long after the last one, in seconds.
 const MIDI_TIMEOUT: f32 = 4.0;
-/// A new chord has to last this long before the dancer follows it, in seconds.
-const MIDI_SETTLE: f32 = 0.1;
-const AUDIO_SETTLE: f32 = 0.3;
+/// The evidence a new chord needs (see [`Judge`]): little when all of its notes are held, more
+/// when it is pieced together from notes one after another.
+const HELD_EVIDENCE: f32 = 0.045;
+const BROKEN_EVIDENCE: f32 = 0.17;
+const AUDIO_EVIDENCE: f32 = 0.14;
 
 /// Follows the harmony of the music. Lives on the audio thread.
 #[derive(Debug, Clone, Default)]
@@ -647,9 +883,7 @@ pub struct Analyzer {
     midi: MidiNotes,
     audio: Option<AudioChroma>,
     key: KeyTracker,
-    chord: Option<Chord>,
-    candidate: Option<Chord>,
-    candidate_age: f32,
+    judge: Judge,
     since_note: f32,
     source: Option<Source>,
 }
@@ -670,6 +904,11 @@ impl Analyzer {
         self.midi.note_off(note);
     }
 
+    /// The sustain pedal: while it is down, released notes keep sounding.
+    pub fn pedal(&mut self, down: bool) {
+        self.midi.pedal(down);
+    }
+
     pub fn all_notes_off(&mut self) {
         self.midi.all_off();
     }
@@ -677,7 +916,9 @@ impl Analyzer {
     /// How loud each note from C3 to B6 was in the latest analysis of the audio, as the
     /// amplitude of a sine (1 is full scale).
     pub fn levels(&self) -> [f32; NOTES] {
-        self.audio.as_ref().map_or([0.0; NOTES], |audio| audio.levels)
+        self.audio.as_ref().map_or([0.0; NOTES], |audio| {
+            std::array::from_fn(|note| audio.levels[LOWEST_NOTE - LOWEST_MEASURED + note])
+        })
     }
 
     /// The MIDI notes from C3 to B6 that sound, one bit each from C3 up.
@@ -713,31 +954,25 @@ impl Analyzer {
             }
         }
         let audio_profile = self.audio.as_ref().and_then(|audio| audio.profile);
-        let (profile, bass, settle) = if midi {
-            let (profile, bass) = self.midi.profile();
+        let heard = if midi {
+            let (profile, bass, complete) = self.midi.profile();
             self.source = Some(Source::Midi);
-            (Some(profile), bass, MIDI_SETTLE)
-        } else if audio_profile.is_some() {
-            self.source = Some(Source::Audio);
-            (audio_profile, None, AUDIO_SETTLE)
+            let needed = if complete { HELD_EVIDENCE } else { BROKEN_EVIDENCE };
+            Some((profile, bass_on(bass), &MIDI_RARITY, needed))
         } else {
-            (None, None, AUDIO_SETTLE)
+            audio_profile.map(|(profile, bass)| {
+                self.source = Some(Source::Audio);
+                (profile, bass, &AUDIO_RARITY, AUDIO_EVIDENCE)
+            })
         };
         self.midi.advance(dt);
 
-        if let Some(profile) = profile {
+        if let Some((profile, bass, rarity, needed)) = heard {
             self.key.add(&profile, dt);
             self.key.update();
             // Without a chord, the last one holds: melodies and pauses do not reset the dance.
-            if let Some(chord) = recognize(&profile, bass, self.key.key()) {
-                if self.candidate == Some(chord) {
-                    self.candidate_age += dt;
-                } else {
-                    self.candidate = Some(chord);
-                    self.candidate_age = 0.0;
-                }
-                if self.candidate_age >= settle && self.chord != Some(chord) {
-                    self.chord = Some(chord);
+            if sounding(&profile) >= 2 && self.judge.weigh(&fits(&profile, &bass, self.key.key(), rarity), dt, needed) {
+                if let Some(chord) = self.judge.chord() {
                     self.key.guess(chord);
                 }
             }
@@ -745,7 +980,7 @@ impl Analyzer {
 
         Reading {
             key: self.key.key(),
-            chord: self.chord,
+            chord: self.judge.chord(),
             source: self.source,
         }
     }
@@ -870,6 +1105,300 @@ mod tests {
         assert_eq!(analyzer.key.key(), Some(Key { tonic: 0, minor: false }));
     }
 
+    /// How chords are played.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Touch {
+        /// All notes at once, let go just before the next chord.
+        Block,
+        /// Let go just after the next chord starts.
+        Legato,
+        /// One note after another within a tenth of a second.
+        Strummed,
+        /// Short stabs on every beat.
+        Staccato,
+        /// One note at a time, up and down.
+        Arpeggio,
+        /// The bass on the beat, the rest on the off-beat.
+        BassFirst,
+        /// Held chords under a melody that passes through other notes.
+        Melody,
+    }
+
+    /// The notes of `chords`, each `seconds` long, as (time, note, on) events in order.
+    fn perform(chords: &[&[u8]], seconds: f32, touch: Touch) -> Vec<(f32, u8, bool)> {
+        let mut events = Vec::new();
+        let mut add = |from: f32, to: f32, note: u8| events.extend([(from, note, true), (to, note, false)]);
+        for (index, notes) in chords.iter().enumerate() {
+            let start = index as f32 * seconds;
+            let end = start + seconds;
+            match touch {
+                Touch::Block => notes.iter().for_each(|&note| add(start, end - 0.03, note)),
+                Touch::Legato => {
+                    let next = chords.get(index + 1).copied().unwrap_or_default();
+                    notes.iter().for_each(|&note| add(start, if next.contains(&note) { end - 0.02 } else { end + 0.04 }, note));
+                }
+                Touch::Strummed => {
+                    for (voice, &note) in notes.iter().enumerate() {
+                        add(start + 0.025 * voice as f32, end - 0.02 + 0.01 * voice as f32, note);
+                    }
+                }
+                Touch::Staccato => {
+                    for beat in 0..(seconds / 0.5).round() as usize {
+                        let at = start + 0.5 * beat as f32;
+                        notes.iter().for_each(|&note| add(at, at + 0.12, note));
+                    }
+                }
+                Touch::Arpeggio => {
+                    let round: Vec<u8> = notes.iter().chain(notes[1..notes.len() - 1].iter().rev()).copied().collect();
+                    for step in 0..(seconds / 0.2).round() as usize {
+                        let at = start + 0.2 * step as f32;
+                        add(at, at + 0.19, round[step % round.len()]);
+                    }
+                }
+                Touch::BassFirst => {
+                    for beat in 0..(seconds / 1.0).round() as usize {
+                        let at = start + beat as f32;
+                        add(at, at + 0.45, notes[0]);
+                        notes[1..].iter().for_each(|&note| add(at + 0.5, at + 0.95, note));
+                    }
+                }
+                Touch::Melody => {
+                    notes.iter().for_each(|&note| add(start, end - 0.03, note));
+                    // Up from the top note and back, through the notes between the chord's.
+                    let top = notes[notes.len() - 1];
+                    for (step, offset) in [12, 14, 12, 11].into_iter().enumerate() {
+                        let at = start + seconds / 4.0 * step as f32;
+                        add(at, at + seconds / 4.0 - 0.02, top + offset);
+                    }
+                }
+            }
+        }
+        events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        events
+    }
+
+    /// Every chord the analyzer passes on, one after another, while it hears `events`.
+    fn chords_heard(events: &[(f32, u8, bool)], seconds: f32) -> Vec<Chord> {
+        let mut analyzer = Analyzer::default();
+        let silence: [&[f32]; 0] = [];
+        let dt = 512.0 / 48_000.0;
+        let mut heard: Vec<Chord> = Vec::new();
+        let mut next = 0;
+        for block in 0..(seconds / dt) as usize {
+            let now = block as f32 * dt;
+            while let Some(&(at, note, on)) = events.get(next).filter(|event| event.0 <= now) {
+                let _ = at;
+                if on {
+                    analyzer.note_on(note, 0.7);
+                } else {
+                    analyzer.note_off(note);
+                }
+                next += 1;
+            }
+            if let Some(chord) = analyzer.process(&silence, dt).chord {
+                if heard.last() != Some(&chord) {
+                    heard.push(chord);
+                }
+            }
+        }
+        heard
+    }
+
+    /// A progression's name, its chords as notes from the bass up, and what they are.
+    type Progression = (&'static str, Vec<&'static [u8]>, Vec<Chord>);
+
+    fn progressions() -> Vec<Progression> {
+        use Quality::*;
+        let named = |chords: &[(u8, Quality)]| chords.iter().map(|&(root, quality)| Chord { root, quality }).collect::<Vec<_>>();
+        vec![
+            (
+                "Dm7 G7 C Esus4",
+                vec![&[50, 57, 60, 65], &[43, 59, 62, 65], &[48, 55, 60, 64], &[52, 59, 64, 69]],
+                named(&[(2, Minor7), (7, Dominant7), (0, Major), (4, Suspended)]),
+            ),
+            (
+                "C G Am F",
+                vec![&[48, 60, 64, 67], &[43, 59, 62, 67], &[45, 60, 64, 69], &[41, 60, 65, 69]],
+                named(&[(0, Major), (7, Major), (9, Minor), (5, Major)]),
+            ),
+            (
+                "Gm7 C7 Fmaj7 Dm7",
+                vec![&[43, 58, 62, 65], &[48, 58, 64, 67], &[41, 57, 60, 64], &[50, 57, 60, 65]],
+                named(&[(7, Minor7), (0, Dominant7), (5, Major7), (2, Minor7)]),
+            ),
+            (
+                "D A Bm F#m G D G A",
+                vec![
+                    &[38, 57, 62, 66], &[45, 57, 61, 64], &[47, 59, 62, 66], &[42, 57, 61, 66],
+                    &[43, 59, 62, 67], &[38, 57, 62, 66], &[43, 59, 62, 67], &[45, 57, 61, 64],
+                ],
+                named(&[(2, Major), (9, Major), (11, Minor), (6, Minor), (7, Major), (2, Major), (7, Major), (9, Major)]),
+            ),
+            (
+                "Am Dm E Am",
+                vec![&[45, 60, 64, 69], &[50, 57, 62, 65], &[40, 59, 64, 68], &[45, 60, 64, 69]],
+                named(&[(9, Minor), (2, Minor), (4, Major), (9, Minor)]),
+            ),
+        ]
+    }
+
+    /// The chords in `heard` that match `expected` in order, the ones too many and the ones
+    /// missing.
+    fn compare(heard: &[Chord], expected: &[Chord]) -> (usize, usize, usize) {
+        // The longest run of the expected chords found in order.
+        let mut table = vec![vec![0usize; expected.len() + 1]; heard.len() + 1];
+        for (i, a) in heard.iter().enumerate() {
+            for (j, b) in expected.iter().enumerate() {
+                table[i + 1][j + 1] = if a == b { table[i][j] + 1 } else { table[i][j + 1].max(table[i + 1][j]) };
+            }
+        }
+        let found = table[heard.len()][expected.len()];
+        (found, heard.len() - found, expected.len() - found)
+    }
+
+    /// Between two chords, notes of both sound for a moment. That must not count as a chord of
+    /// its own, however the chords are played: it would push the ones played out of the
+    /// spotlights and the chord wheels.
+    #[test]
+    fn hears_every_chord_played_and_no_others() {
+        for touch in [Touch::Block, Touch::Legato, Touch::Strummed, Touch::Staccato, Touch::Arpeggio, Touch::BassFirst, Touch::Melody] {
+            let (mut extra, mut missed) = (0, 0);
+            let mut report = String::new();
+            for seconds in [1.0, 2.0] {
+                for (name, notes, expected) in progressions() {
+                    let heard = chords_heard(&perform(&notes, seconds, touch), seconds * notes.len() as f32 + 0.5);
+                    let (_, too_many, too_few) = compare(&heard, &expected);
+                    extra += too_many;
+                    missed += too_few;
+                    if too_many + too_few > 0 {
+                        let names: Vec<String> = heard.iter().map(|chord| chord.name(None)).collect();
+                        report += &format!("{name} for {seconds} s each: heard {}\n", names.join(" "));
+                    }
+                }
+            }
+            // Out of 48. A chord broken into single notes is ambiguous until enough have come.
+            let (most_extra, most_missed) = match touch {
+                Touch::Arpeggio => (4, 6),
+                _ => (0, 0),
+            };
+            assert!(extra <= most_extra && missed <= most_missed, "{touch:?}: {extra} too many, {missed} missed\n{report}");
+        }
+    }
+
+    #[test]
+    fn the_sustain_pedal_keeps_released_notes() {
+        let mut analyzer = Analyzer::default();
+        analyzer.prepare(48_000.0);
+        let silence: [&[f32]; 1] = [&[0.0; 480]];
+        // Two notes tapped, then a third a second and a half later: a chord only while the
+        // pedal holds the first two.
+        let play = |analyzer: &mut Analyzer, pedal: bool| {
+            analyzer.pedal(pedal);
+            for note in [48, 52] {
+                analyzer.note_on(note, 0.8);
+                analyzer.process(&silence, 0.05);
+                analyzer.note_off(note);
+            }
+            for _ in 0..150 {
+                analyzer.process(&silence, 0.01);
+            }
+            let fading = analyzer.midi.profile().0;
+            (fading[0], fading[4])
+        };
+        let (c, e) = play(&mut analyzer.clone(), false);
+        assert!(c < 0.2 && e < 0.2, "{c} {e}");
+        let (c, e) = play(&mut analyzer, true);
+        assert!(c > 0.3 && e > 0.3, "{c} {e}");
+        analyzer.pedal(false);
+        for _ in 0..300 {
+            analyzer.process(&silence, 0.01);
+        }
+        assert!(!analyzer.midi.sounding());
+    }
+
+    /// A chord by its name, like `F#m7`.
+    fn named(name: &str) -> Chord {
+        let split = 1 + usize::from(name[1..].starts_with(['#', 'b']));
+        let root = NOTE_NAMES_SHARP.iter().chain(&NOTE_NAMES_FLAT).position(|note| *note == &name[..split]).unwrap() % 12;
+        let quality = match &name[split..] {
+            "" => Quality::Major,
+            "m" => Quality::Minor,
+            "dim" => Quality::Diminished,
+            "sus4" => Quality::Suspended,
+            "7" => Quality::Dominant7,
+            "maj7" => Quality::Major7,
+            "m7" => Quality::Minor7,
+            other => panic!("{other}"),
+        };
+        Chord { root: root as u8, quality }
+    }
+
+    /// Plays the WAV files in `CHORD_SONGS` whose chords are known (`NAME.txt` beside
+    /// `NAME.wav`: a start in seconds and a chord per line) and says how well the chords heard
+    /// match. Run it with
+    /// `CHORD_SONGS=folder cargo test --release --lib hears_the_chords_of_songs -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn hears_the_chords_of_songs() {
+        let folder = std::env::var("CHORD_SONGS").expect("set CHORD_SONGS to a folder");
+        let filter = std::env::var("CHORD_SONG").unwrap_or_default();
+        let mut files: Vec<_> = std::fs::read_dir(folder).unwrap().flatten().map(|entry| entry.path()).collect();
+        files.retain(|path| path.extension().is_some_and(|ext| ext == "wav") && path.to_string_lossy().contains(&filter));
+        files.sort_by_key(|path| path.file_stem().unwrap().to_string_lossy().split('-').next_back().unwrap().to_owned());
+        // By style: moments checked, lamps right by chord and by color, phantom and missed chords,
+        // and the time until each chord was heard.
+        let mut totals: std::collections::BTreeMap<String, [f32; 7]> = Default::default();
+        for path in files {
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let truth: Vec<(f32, Chord)> = std::fs::read_to_string(path.with_extension("txt"))
+                .unwrap()
+                .lines()
+                .map(|line| line.split_once(' ').map(|(at, chord)| (at.parse().unwrap(), named(chord))).unwrap())
+                .collect();
+            let (rate, samples) = crate::beat::wav_check::read_wav(&path);
+            let mut analyzer = Analyzer::default();
+            analyzer.prepare(rate);
+            let mut heard: Vec<(f32, Chord)> = Vec::new();
+            for (index, chunk) in samples.chunks(512).enumerate() {
+                let reading = analyzer.process(&[chunk], chunk.len() as f32 / rate);
+                if let Some(chord) = reading.chord.filter(|&chord| heard.last().map_or(true, |last| last.1 != chord)) {
+                    heard.push((index as f32 * 512.0 / rate, chord));
+                }
+            }
+            let style = totals.entry(name.split('-').next_back().unwrap().to_owned()).or_default();
+            let color = |chord: Chord| crate::chords::place(chord).1;
+            for (index, &(at, chord)) in truth.iter().enumerate() {
+                let end = truth.get(index + 1).map_or(at + 1.5, |next| next.0);
+                let last: Vec<Chord> = heard.iter().filter(|heard| heard.0 <= end).map(|heard| heard.1).collect();
+                let played: Vec<Chord> = truth[..=index].iter().map(|played| played.1).collect();
+                let lamps = |chords: &[Chord]| chords.iter().rev().take(4).copied().collect::<Vec<_>>();
+                let colors = |chords: &[Chord]| chords.iter().rev().take(4).map(|&chord| color(chord)).collect::<Vec<_>>();
+                style[0] += 1.0;
+                style[1] += f32::from(u8::from(lamps(&last) == lamps(&played)));
+                style[2] += f32::from(u8::from(colors(&last) == colors(&played)));
+                let on_time = heard.iter().find(|heard| heard.0 >= at && heard.0 <= end && heard.1 == chord);
+                match on_time {
+                    Some(found) => {
+                        style[5] += found.0 - at;
+                        style[6] += 1.0;
+                    }
+                    None => style[4] += 1.0,
+                }
+            }
+            style[3] += heard.len() as f32 - truth.len() as f32;
+            let names: Vec<String> = heard.iter().map(|heard| heard.1.name(None)).collect();
+            println!("{name}: {}", names.join(" "));
+        }
+        for (style, [count, chords, colors, extra, missed, delay, found]) in totals {
+            println!(
+                "{style:8} lamps right {:3.0}% (colors {:3.0}%), {extra:+} chords too many, {missed} of {count} missed, heard after {:.2} s",
+                100.0 * chords / count,
+                100.0 * colors / count,
+                delay / found.max(1.0)
+            );
+        }
+    }
+
     #[test]
     fn hears_chords_in_audio() {
         let sample_rate = 44_100.0;
@@ -945,7 +1474,8 @@ mod tests {
         notes.note_on(60, 1.0);
         notes.note_off(60);
         assert!(notes.sounding());
-        for _ in 0..300 {
+        // Gone by the time the MIDI input stops being the source.
+        for _ in 0..(MIDI_TIMEOUT / 0.01) as usize {
             notes.advance(0.01);
         }
         assert!(!notes.sounding());

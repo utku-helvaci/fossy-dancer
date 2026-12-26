@@ -1074,7 +1074,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "fossy_dancer"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytemuck",
  "egui_glow",
@@ -1087,6 +1087,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "nih_plug",
  "nih_plug_egui",
+ "objc2 0.5.3",
  "raw-window-handle 0.6.2",
  "serde",
  "serde_json",

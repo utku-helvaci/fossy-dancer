@@ -1,11 +1,13 @@
 //! The helper process's side of the desktop dancer: a window with a transparent background and
 //! no frame, kept on top of other windows, that shows only the dancer.
 //!
-//! Clicks pass through the window wherever the dancer is not drawn: the window polls the mouse
-//! position and reads back the pixel under it, and only catches the mouse when that pixel is
-//! not transparent. Drag the dancer to move the window, scroll to resize it, and right-click it
-//! for a menu.
+//! Clicks pass through the window wherever the dancer is not drawn. On X11 the window tells the
+//! X server the dancer's outline (see [`super::outline`]). Elsewhere it polls the mouse position
+//! and reads back the pixel under it, and only catches the mouse when that pixel is not
+//! transparent. Drag the dancer to move the window, scroll to resize it, and right-click it for
+//! a menu.
 
+use super::outline::{Outline, SOLID_ALPHA};
 use super::{Report, Update, DEFAULT_SIZE, HELPER_FLAG, MAX_SIDE, MIN_SIDE, PROTOCOL};
 use crate::stage::DancerView;
 use egui_glow::glow::{self, HasContext};
@@ -22,13 +24,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::WindowEvent;
+use winit::event::{DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 const FRAME: Duration = Duration::from_millis(16);
-/// Pixels with at least this much opacity catch the mouse.
-const SOLID_ALPHA: u8 = 24;
+/// The menu closes this long after the mouse has left the window: clicks elsewhere on the desktop
+/// do not reach it to close it.
+const MENU_LINGERS: Duration = Duration::from_millis(1200);
+/// How often the dancer's outline is measured, where the window catches the mouse by it.
+const OUTLINE_INTERVAL: Duration = Duration::from_millis(50);
+/// How long the window may take to close before the process just ends.
+const QUIT_PATIENCE: Duration = Duration::from_secs(2);
 /// The square around the mouse whose pixels are checked, so thin parts are easy to grab.
 const HIT_RADIUS: i32 = 3;
 /// Placement from the bottom-right corner of the screen when no position was saved.
@@ -80,11 +87,13 @@ pub fn run(args: &[String]) -> i32 {
         use winit::platform::x11::EventLoopBuilderExtX11;
         builder.with_x11();
     }
-    // No Dock icon and no menu bar: the dancer is all there is to see.
+    // No Dock icon and no menu bar: the dancer is all there is to see. It does not become the
+    // active program as it starts, so the keyboard stays with the one in use.
     #[cfg(target_os = "macos")]
     {
         use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
         builder.with_activation_policy(ActivationPolicy::Accessory);
+        builder.with_activate_ignoring_other_apps(false);
     }
     let event_loop = match builder.build() {
         Ok(event_loop) => event_loop,
@@ -130,6 +139,10 @@ fn read_updates(proxy: EventLoopProxy<UserEvent>) {
         }
     }
     let _ = proxy.send_event(UserEvent::Quit);
+    // A picture that takes very long, as in a stuck graphics driver, must not leave the dancer on
+    // the desktop without its app or DAW.
+    std::thread::sleep(QUIT_PATIENCE);
+    std::process::exit(0);
 }
 
 /// Tells the plugin something, as one JSON line on standard output.
@@ -168,8 +181,16 @@ struct App {
     shown: bool,
     drag: Option<Drag>,
     hittest: Option<bool>,
+    /// The part of the window that catches the mouse, on X11.
+    input: Option<platform::InputShape>,
+    outline: Outline,
+    next_outline: Instant,
+    /// When the mouse left the window, while the menu is open.
+    menu_left: Option<Instant>,
     always_on_top: Option<bool>,
     cursor: platform::Cursor,
+    /// Where egui believes the mouse to be in the window, in physical pixels.
+    mouse: Option<PhysicalPosition<f64>>,
     last_status: Option<String>,
     last_rescan: Option<Instant>,
     next_frame: Instant,
@@ -188,8 +209,13 @@ impl App {
             shown: false,
             drag: None,
             hittest: None,
+            input: None,
+            outline: Outline::default(),
+            next_outline: Instant::now(),
+            menu_left: None,
             always_on_top: None,
             cursor: platform::Cursor::None,
+            mouse: None,
             last_status: None,
             last_rescan: None,
             next_frame: Instant::now(),
@@ -204,6 +230,7 @@ impl App {
             .with_decorations(false)
             .with_resizable(true)
             .with_visible(false)
+            .with_active(false)
             .with_inner_size(LogicalSize::new(self.size.0, self.size.1))
             .with_window_level(WindowLevel::AlwaysOnTop);
         if let Some(position) = self.initial_position(event_loop) {
@@ -260,9 +287,18 @@ impl App {
         let gl = Arc::new(unsafe {
             glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name))
         });
+        // Without the graphics card's driver, Windows offers an OpenGL of 1996, and drawing with
+        // that panics.
+        let version = gl.version();
+        let (major, minor) = (version.major, version.minor);
+        if (major, minor) < if version.is_embedded { (3, 0) } else { (3, 2) } {
+            return Err(format!("this computer offers only OpenGL {major}.{minor}, and 3.2 is needed"));
+        }
         let egui = egui_glow::EguiGlow::new(event_loop, gl.clone(), None, None, true);
         egui.egui_ctx.set_visuals(egui::Visuals::dark());
         self.cursor = platform::Cursor::new(&window);
+        self.input = platform::InputShape::new(&window);
+        platform::prepare(&window, self.update.always_on_top);
         Ok(Gl {
             egui,
             gl,
@@ -301,7 +337,57 @@ impl App {
         ))
     }
 
+    /// Where the mouse is, in physical pixels from the window's top left corner, if the system says.
+    fn mouse_in_window(&self) -> Option<PhysicalPosition<f64>> {
+        let window = &self.gl.as_ref()?.window;
+        let (x, y) = self.cursor.position(window.scale_factor())?;
+        let origin = window.inner_position().ok()?;
+        Some(PhysicalPosition::new(x - f64::from(origin.x), y - f64::from(origin.y)))
+    }
+
+    /// Tells egui where the mouse is over the window, where winit does not. macOS only tells the
+    /// active program how the mouse moves, which the dancer's never is, and its menu would not
+    /// light up under the mouse. On Windows, winit does not mention a mouse that comes back to
+    /// exactly where it left the window. One at rest does that whenever the dancer moves away from
+    /// under it and back.
+    fn follow_mouse(&mut self) {
+        let (Some(gl), Some(position)) = (&self.gl, self.mouse_in_window()) else {
+            return;
+        };
+        // Drags are told to the window they began in.
+        if gl.egui.egui_ctx.input(|input| input.pointer.any_down()) {
+            return;
+        }
+        let size = gl.window.inner_size();
+        let over = self.hittest != Some(false)
+            && (0.0..f64::from(size.width)).contains(&position.x)
+            && (0.0..f64::from(size.height)).contains(&position.y);
+        self.tell_mouse(over.then_some(position));
+    }
+
+    /// Tells egui that the mouse is at `position` in the window, or not over it, unless egui
+    /// knows.
+    fn tell_mouse(&mut self, position: Option<PhysicalPosition<f64>>) {
+        let Some(gl) = &mut self.gl else {
+            return;
+        };
+        if position != self.mouse {
+            self.mouse = position;
+            let device_id = DeviceId::dummy();
+            let _ = gl.egui.on_window_event(
+                &gl.window,
+                &match position {
+                    Some(position) => WindowEvent::CursorMoved { device_id, position },
+                    None => WindowEvent::CursorLeft { device_id },
+                },
+            );
+        }
+    }
+
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        if cfg!(any(windows, target_os = "macos")) {
+            self.follow_mouse();
+        }
         let Some(gl) = &mut self.gl else {
             return;
         };
@@ -328,6 +414,8 @@ impl App {
         let mut actions = Vec::new();
         let view = &mut self.view;
         let dragging = self.drag.is_some();
+        let close_menu = self.menu_left.is_some_and(|left| now - left > MENU_LINGERS);
+        let mut menu_open = false;
         gl.egui.run(&gl.window, |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
@@ -355,6 +443,11 @@ impl App {
                         }
                     }
                     response.context_menu(|ui| {
+                        // This only runs while the menu is open; nothing else tells.
+                        menu_open = true;
+                        if close_menu {
+                            ui.close_menu();
+                        }
                         if ui.button("Bigger").clicked() {
                             actions.push(Action::Resize(1.25));
                         }
@@ -397,7 +490,8 @@ impl App {
                     });
                 });
         });
-        let menu_open = gl.egui.egui_ctx.memory(|memory| memory.any_popup_open());
+        let away = gl.egui.egui_ctx.input(|input| input.pointer.hover_pos().is_none());
+        self.menu_left = (menu_open && away).then(|| self.menu_left.unwrap_or(now));
         let pressed = gl.egui.egui_ctx.input(|input| input.pointer.any_down());
 
         let size = gl.window.inner_size();
@@ -410,9 +504,27 @@ impl App {
 
         // Catch the mouse only over the dancer (or the menu), unless clicks should pass. Once a
         // button went down on the dancer, keep the mouse until it comes up again.
-        let hittest = if update.click_through {
+        let everywhere = menu_open || pressed || self.drag.is_some();
+        if let Some(input) = &mut self.input {
+            let (width, height) = (size.width as i32, size.height as i32);
+            if update.click_through {
+                input.set(&[]);
+            } else if everywhere {
+                input.set(&[[0, 0, width, height]]);
+                self.next_outline = now;
+            } else if now >= self.next_outline {
+                self.next_outline = now + OUTLINE_INTERVAL;
+                match self.outline.read(&gl.gl, width, height) {
+                    Some(outline) => input.set(&outline),
+                    None => input.set(&[[0, 0, width, height]]),
+                }
+            }
+        }
+        let hittest = if self.input.is_some() {
+            true
+        } else if update.click_through {
             false
-        } else if menu_open || pressed || self.drag.is_some() {
+        } else if everywhere {
             true
         } else {
             match (self.cursor.position(gl.window.scale_factor()), gl.window.inner_position()) {
@@ -429,7 +541,7 @@ impl App {
             }
         };
         if self.hittest != Some(hittest) && gl.window.set_cursor_hittest(hittest).is_ok() {
-            platform::keep_visible(&gl.window, hittest);
+            platform::stay_in_background(&gl.window);
             self.hittest = Some(hittest);
         }
 
@@ -438,7 +550,6 @@ impl App {
         }
         if !self.shown {
             gl.window.set_visible(true);
-            platform::skip_taskbar(&gl.window);
             self.shown = true;
         }
         if self.always_on_top != Some(update.always_on_top) {
@@ -449,6 +560,7 @@ impl App {
             });
             self.always_on_top = Some(update.always_on_top);
         }
+        platform::stay_in_background(&gl.window);
 
         let status = self.view.status().map(str::to_owned);
         if status != self.last_status {
@@ -598,6 +710,16 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match &event {
+            WindowEvent::CursorMoved { position, .. } => self.mouse = Some(*position),
+            WindowEvent::CursorLeft { .. } => self.mouse = None,
+            // egui ignores clicks as long as it does not know where the mouse is.
+            WindowEvent::MouseInput { .. } if self.mouse.is_none() => {
+                let position = self.mouse_in_window();
+                self.tell_mouse(position);
+            }
+            _ => {}
+        }
         let Some(gl) = &mut self.gl else {
             return;
         };
@@ -627,10 +749,14 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         if now >= self.next_frame {
-            if let Some(gl) = &self.gl {
-                gl.window.request_redraw();
-            }
             self.next_frame = now + FRAME;
+            match &self.gl {
+                Some(gl) if self.shown => gl.window.request_redraw(),
+                // The window stays hidden until its first frame is drawn, and Windows asks no
+                // hidden window to draw itself.
+                Some(_) => self.redraw(event_loop),
+                None => {}
+            }
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }
@@ -768,6 +894,9 @@ mod platform {
 
     #[cfg(target_os = "macos")]
     mod macos {
+        use objc2::runtime::AnyObject;
+        use objc2::{msg_send, sel};
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use std::ffi::c_void;
 
         #[repr(C)]
@@ -787,6 +916,29 @@ mod platform {
             fn CFRelease(object: *const c_void);
         }
 
+        /// Keeps clicks on the window from making this the active program, which would take the
+        /// keyboard from the DAW. Panels of the non-activating kind carry this mark, but winit
+        /// makes plain windows, and AppKit has no public way to mark those. Should a future macOS
+        /// not know this one any more, clicks activate the dancer again and all else stays.
+        pub fn leave_the_keyboard(window: &winit::window::Window) {
+            let Ok(RawWindowHandle::AppKit(handle)) = window.window_handle().map(|handle| handle.as_raw()) else {
+                return;
+            };
+            let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+            // SAFETY: the view belongs to a live window, this is the main thread, and the mark is
+            // only set on windows that know the method, which takes a BOOL.
+            unsafe {
+                let window: *mut AnyObject = msg_send![view, window];
+                if window.is_null() {
+                    return;
+                }
+                let known: bool = msg_send![window, respondsToSelector: sel!(_setPreventsActivation:)];
+                if known {
+                    let _: () = msg_send![window, _setPreventsActivation: true];
+                }
+            }
+        }
+
         /// Where the mouse is, in points from the top left of the main screen.
         pub fn mouse_location() -> Option<(f64, f64)> {
             // SAFETY: an event made without a source only carries the current mouse location.
@@ -803,65 +955,158 @@ mod platform {
         }
     }
 
-    /// On Windows, letting clicks through makes the window a layered window, which Windows only
-    /// shows once its layering is set up. Set it up with neither a color key nor an overall
-    /// opacity, so the per-pixel transparency stays as it is.
-    pub fn keep_visible(window: &Window, hittest: bool) {
+    /// On Windows, keeps the window off the taskbar and out of Alt+Tab, and makes clicks on it leave
+    /// the keyboard to the program in use. winit writes the window's styles anew whenever it
+    /// changes something, so this goes after every such change; most calls find nothing to do.
+    pub fn stay_in_background(window: &Window) {
         #[cfg(windows)]
-        if !hittest {
+        {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            use windows_sys::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes;
-            if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|handle| handle.as_raw()) {
-                // SAFETY: the handle belongs to a live window of this thread.
-                unsafe {
-                    SetLayeredWindowAttributes(handle.hwnd.get() as _, 0, 255, 0);
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            };
+            let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|handle| handle.as_raw()) else {
+                return;
+            };
+            let handle = handle.hwnd.get() as _;
+            // SAFETY: the handle belongs to a live window of this thread.
+            unsafe {
+                let style = GetWindowLongW(handle, GWL_EXSTYLE) as u32;
+                let wanted = (style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
+                if style == wanted {
+                    return;
+                }
+                SetWindowLongW(handle, GWL_EXSTYLE, wanted as i32);
+                // Letting clicks through makes the window a layered one, which Windows only shows
+                // once its layering is set up. Set it up with neither a color key nor an overall
+                // opacity, so the per-pixel transparency stays as it is.
+                if wanted & WS_EX_LAYERED != 0 {
+                    SetLayeredWindowAttributes(handle, 0, 255, 0);
                 }
             }
         }
         #[cfg(not(windows))]
-        let _ = (window, hittest);
+        let _ = window;
     }
 
-    /// Keeps the window off the taskbar and the pager. Windows does this when the window is
-    /// created; on X11 the window manager is asked once the window is shown.
-    pub fn skip_taskbar(window: &Window) {
+    /// Tells the window manager what kind of window this is, before it is shown: one that stays
+    /// off the taskbar and the pager, and never takes the keyboard from the program in use, so
+    /// the DAW's shortcuts keep working after the dancer is clicked.
+    pub fn prepare(window: &Window, always_on_top: bool) {
+        #[cfg(target_os = "macos")]
+        macos::leave_the_keyboard(window);
         #[cfg(target_os = "linux")]
         {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            use x11rb::connection::Connection;
-            use x11rb::protocol::xproto::{
-                ClientMessageEvent, ConnectionExt, EventMask,
-            };
-            let id = match window.window_handle().map(|handle| handle.as_raw()) {
-                Ok(RawWindowHandle::Xlib(handle)) => handle.window as u32,
-                Ok(RawWindowHandle::Xcb(handle)) => handle.window.get(),
-                _ => return,
-            };
-            let Ok((connection, screen)) = x11rb::connect(None) else {
+            use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode};
+            use x11rb::wrapper::ConnectionExt as _;
+            let Some(id) = x11_window(window) else {
                 return;
             };
-            let root = connection.setup().roots[screen].root;
+            let Ok((connection, _)) = x11rb::connect(None) else {
+                return;
+            };
             let atom = |name: &[u8]| {
-                connection
-                    .intern_atom(false, name)
-                    .ok()
-                    .and_then(|cookie| cookie.reply().ok())
-                    .map(|reply| reply.atom)
+                let reply = connection.intern_atom(false, name).ok()?.reply().ok()?;
+                Some(reply.atom)
             };
-            let (Some(state), Some(skip_taskbar), Some(skip_pager)) = (
-                atom(b"_NET_WM_STATE"),
-                atom(b"_NET_WM_STATE_SKIP_TASKBAR"),
-                atom(b"_NET_WM_STATE_SKIP_PAGER"),
-            ) else {
-                return;
-            };
-            // 1 adds the states.
-            let event = ClientMessageEvent::new(32, id, state, [1, skip_taskbar, skip_pager, 1, 0]);
-            let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
-            let _ = connection.send_event(false, root, mask, event);
-            let _ = connection.flush();
+            let mut states: Vec<u32> = [&b"_NET_WM_STATE_SKIP_TASKBAR"[..], b"_NET_WM_STATE_SKIP_PAGER"]
+                .into_iter()
+                .filter_map(atom)
+                .collect();
+            if always_on_top {
+                states.extend(atom(b"_NET_WM_STATE_ABOVE"));
+            }
+            // Asking once the window is shown can overtake the showing, as this is a connection
+            // of its own, and is then ignored. The properties are read when it is shown; waiting
+            // for the replies makes sure they are there by then.
+            if let Some(state) = atom(b"_NET_WM_STATE") {
+                let _ = connection
+                    .change_property32(PropMode::REPLACE, id, state, AtomEnum::ATOM, &states)
+                    .map(|cookie| cookie.check());
+            }
+            // WM_HINTS with only the input hint, which is off.
+            let _ = connection
+                .change_property32(PropMode::REPLACE, id, AtomEnum::WM_HINTS, AtomEnum::WM_HINTS, &[1, 0, 0, 0, 0, 0, 0, 0, 0])
+                .map(|cookie| cookie.check());
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = window;
+        {
+            stay_in_background(window);
+            let _ = always_on_top;
+        }
+    }
+
+    /// The window's X11 id, if it is an X11 window.
+    #[cfg(target_os = "linux")]
+    fn x11_window(window: &Window) -> Option<u32> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Xlib(handle) => Some(handle.window as u32),
+            RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+            _ => None,
+        }
+    }
+
+    /// The part of an X11 window that catches the mouse; clicks elsewhere reach what is below.
+    pub struct InputShape {
+        #[cfg(target_os = "linux")]
+        connection: x11rb::rust_connection::RustConnection,
+        #[cfg(target_os = "linux")]
+        window: u32,
+        #[cfg(target_os = "linux")]
+        current: Option<Vec<super::super::outline::Rectangle>>,
+    }
+
+    impl InputShape {
+        /// `None` where the window is not an X11 window, or the X server has no shapes.
+        pub fn new(window: &Window) -> Option<Self> {
+            #[cfg(target_os = "linux")]
+            {
+                use x11rb::protocol::shape::ConnectionExt;
+                let window = x11_window(window)?;
+                let (connection, _) = x11rb::connect(None).ok()?;
+                connection.shape_query_version().ok()?.reply().ok()?;
+                Some(Self {
+                    connection,
+                    window,
+                    current: None,
+                })
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = window;
+                None
+            }
+        }
+
+        /// Catches the mouse within `rectangles` only.
+        pub fn set(&mut self, rectangles: &[super::super::outline::Rectangle]) {
+            #[cfg(target_os = "linux")]
+            {
+                use x11rb::connection::Connection;
+                use x11rb::protocol::shape::{ConnectionExt, SK, SO};
+                use x11rb::protocol::xproto::{ClipOrdering, Rectangle};
+                if self.current.as_deref() == Some(rectangles) {
+                    return;
+                }
+                let shape: Vec<Rectangle> = rectangles
+                    .iter()
+                    .map(|&[x, y, width, height]| Rectangle {
+                        x: x as i16,
+                        y: y as i16,
+                        width: width as u16,
+                        height: height as u16,
+                    })
+                    .collect();
+                let _ = self
+                    .connection
+                    .shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::YX_BANDED, self.window, 0, 0, &shape);
+                let _ = self.connection.flush();
+                self.current = Some(rectangles.to_vec());
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = rectangles;
+        }
     }
 }

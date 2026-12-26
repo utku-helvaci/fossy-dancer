@@ -4,7 +4,7 @@
 
 use crate::chords::{self, ChordColors, Ring};
 use crate::harmony::{Chord, Key, Reading, LOWEST_NOTE, NOTES};
-use crate::shared::{Column, Spectrum, SPECTRUM_COLUMNS};
+use crate::shared::{Column, Spectrum, COLUMN_SECONDS, SPECTRUM_COLUMNS};
 use crate::lights::{ChordLight, LAMPS};
 use nih_plug_egui::egui::{
     pos2, vec2, Align2, Color32, ColorImage, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureHandle,
@@ -12,7 +12,7 @@ use nih_plug_egui::egui::{
 };
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Chords remembered for the wheels and the spotlights.
 const HISTORY: usize = 16;
@@ -20,6 +20,9 @@ const HISTORY: usize = 16;
 const SLIDE_SECONDS: f32 = 0.35;
 /// How much each wheel further back is faded.
 const FADE_PER_WHEEL: f32 = 0.8;
+/// A chord that turned into another this soon was only on the way to it, like the G of a
+/// strummed G7, and does not count.
+const BRIEF: Duration = Duration::from_millis(250);
 
 /// A chord heard, the key it was heard in, and when it started.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,17 +44,25 @@ impl ChordHistory {
         let Some(chord) = reading.chord else {
             return;
         };
-        match self.heard.front_mut() {
-            Some(last) if last.chord == chord => last.key = reading.key,
-            _ => {
-                self.heard.push_front(Heard {
-                    chord,
-                    key: reading.key,
-                    at: now,
-                });
-                self.heard.truncate(HISTORY);
+        let key = reading.key;
+        let mut at = now;
+        if let Some(last) = self.heard.front_mut() {
+            if last.chord == chord {
+                last.key = key;
+                return;
+            }
+            if now.saturating_duration_since(last.at) < BRIEF {
+                at = last.at;
+                self.heard.pop_front();
+                // Back at the chord before: it never stopped.
+                if let Some(before) = self.heard.front_mut().filter(|before| before.chord == chord) {
+                    before.key = key;
+                    return;
+                }
             }
         }
+        self.heard.push_front(Heard { chord, key, at });
+        self.heard.truncate(HISTORY);
     }
 
     pub fn clear(&mut self) {
@@ -346,17 +357,11 @@ impl SpectrogramView {
         }
 
         // Each run of one chord, boxed in its color, its notes marked.
-        let mut start = 0;
-        while start < self.columns.len() {
-            let chord = self.columns[start].reading.chord;
-            let mut end = start;
-            while end + 1 < self.columns.len() && self.columns[end + 1].reading.chord == chord {
-                end += 1;
-            }
+        for (start, end, chord) in runs(&self.columns) {
             if let Some(chord) = chord {
-                let key = self.columns[end].reading.key;
+                let key = self.columns[end - 1].reading.key;
                 let color = colors.light(chord);
-                let (left, right) = (x(start), x(end + 1));
+                let (left, right) = (x(start), x(end));
                 let tones: Vec<usize> = chord.tones().collect();
                 for note in 0..NOTES {
                     if tones.contains(&((LOWEST_NOTE + note) % 12)) {
@@ -372,7 +377,6 @@ impl SpectrogramView {
                     painter.galley(pos2(left + 2.0, rect.top() + 2.0), name, Color32::WHITE);
                 }
             }
-            start = end + 1;
         }
 
         // The MIDI notes.
@@ -390,6 +394,31 @@ impl SpectrogramView {
 }
 
 /// Strokes go inside the rectangle.
+/// The runs of columns with the same chord: where each starts, where it ends (exclusive) and its
+/// chord. A brief run belongs to the chord after it, as in [`ChordHistory`].
+fn runs(columns: &[Column]) -> Vec<(usize, usize, Option<Chord>)> {
+    let brief = (BRIEF.as_secs_f32() / COLUMN_SECONDS).ceil() as usize;
+    let mut runs: Vec<(usize, usize, Option<Chord>)> = Vec::new();
+    for (index, column) in columns.iter().enumerate() {
+        let chord = column.reading.chord;
+        match runs.last_mut() {
+            Some(run) if run.2 == chord => run.1 = index + 1,
+            _ => {
+                let mut start = index;
+                // The oldest run may have started before the picture, so it stays.
+                if runs.len() > 1 && runs.last().is_some_and(|run| run.2.is_some() && run.1 - run.0 < brief) {
+                    start = runs.pop().expect("checked above").0;
+                }
+                match runs.last_mut() {
+                    Some(run) if run.2 == chord => run.1 = index + 1,
+                    _ => runs.push((start, index + 1, chord)),
+                }
+            }
+        }
+    }
+    runs
+}
+
 fn egui_inside() -> nih_plug_egui::egui::StrokeKind {
     nih_plug_egui::egui::StrokeKind::Inside
 }
@@ -398,7 +427,6 @@ fn egui_inside() -> nih_plug_egui::egui::StrokeKind {
 mod tests {
     use super::*;
     use crate::harmony::Quality;
-    use std::time::Duration;
 
     fn reading(root: u8, quality: Quality) -> Reading {
         Reading {
@@ -422,6 +450,39 @@ mod tests {
             history.update(reading(index % 12, Quality::Major), start + Duration::from_secs(4 + u64::from(index)));
         }
         assert_eq!(history.heard.len(), HISTORY);
+    }
+
+    #[test]
+    fn a_chord_on_the_way_to_another_does_not_count() {
+        let start = Instant::now();
+        let at = |millis: u64| start + Duration::from_millis(millis);
+        let mut history = ChordHistory::default();
+        history.update(reading(0, Quality::Major), at(0));
+        // A strummed G7: the triad sounds a moment before the seventh joins.
+        history.update(reading(7, Quality::Major), at(2000));
+        history.update(reading(7, Quality::Dominant7), at(2060));
+        let heard = |history: &ChordHistory| history.heard.iter().map(|heard| (heard.chord.root, heard.chord.quality)).collect::<Vec<_>>();
+        assert_eq!(heard(&history), [(7, Quality::Dominant7), (0, Quality::Major)]);
+        assert_eq!(history.heard[0].at, at(2000));
+        // A slip and back again leaves the chord as it was.
+        history.update(reading(9, Quality::Minor), at(3000));
+        history.update(reading(7, Quality::Dominant7), at(3100));
+        assert_eq!(heard(&history), [(7, Quality::Dominant7), (0, Quality::Major)]);
+        assert_eq!(history.heard[0].at, at(2000));
+
+        // The spectrogram's boxes go by the same rule.
+        let column = |root: u8, quality: Quality| Column {
+            levels: [0; NOTES],
+            notes: 0,
+            reading: reading(root, quality),
+        };
+        let mut columns = vec![column(0, Quality::Major); 10];
+        columns.extend(vec![column(7, Quality::Major); 1]);
+        columns.extend(vec![column(7, Quality::Dominant7); 8]);
+        columns.extend(vec![column(9, Quality::Minor); 2]);
+        columns.extend(vec![column(7, Quality::Dominant7); 5]);
+        let boxes: Vec<_> = runs(&columns).into_iter().map(|(from, to, chord)| (from, to, chord.unwrap().root)).collect();
+        assert_eq!(boxes, [(0, 10, 0), (10, 26, 7)]);
     }
 
     #[test]

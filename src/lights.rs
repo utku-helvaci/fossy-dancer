@@ -31,9 +31,9 @@ const NO_CHORD_STRENGTH: f32 = 0.45;
 /// How bright the lamps light the dancer and the podium, where 1 is the main light.
 const INTENSITY: f32 = 1.8;
 /// How bright the beams are in the air, in their middle.
-const BEAM_GLOW: f32 = 0.42;
-/// How a beam's brightness falls off across it, from its middle out to each edge.
-const BEAM_PROFILE: [f32; 3] = [1.0, 0.6, 0.0];
+const BEAM_GLOW: f32 = 0.48;
+/// How much of its brightness a beam takes from what is behind it.
+const BEAM_DIMS: f32 = 0.6;
 /// Time constants, in seconds, of the beams following their aim and of the dance's energy.
 const AIM_EASE: f32 = 0.12;
 const ENERGY_EASE: f32 = 0.6;
@@ -207,7 +207,7 @@ impl Rig {
         spotlights
     }
 
-    /// Draws the beams in the air, as light added to what is behind them. `body` is the box the
+    /// Draws the beams in the air, over what is behind them. `body` is the box the
     /// stage's camera frames, on screen; the beams fade in from the top of `stage`. With `pools`,
     /// the light they cast on the floor too, for a stage without a podium.
     pub fn draw_beams(&self, painter: &Painter, body: Rect, stage: Rect, pools: bool) {
@@ -245,6 +245,13 @@ fn additive(color: [f32; 3], amount: f32) -> Color32 {
     Color32::from_rgba_premultiplied(r, g, b, 0)
 }
 
+/// A beam's color in the air. Light alone washes out toward white over a bright desktop, so the
+/// beam also dims what is behind it a little.
+fn beam_color(color: [f32; 3], level: f32) -> Color32 {
+    let light = additive(color, level);
+    Color32::from_rgba_premultiplied(light.r(), light.g(), light.b(), (level * BEAM_DIMS * 255.0) as u8)
+}
+
 /// Adds one lamp's beam: a soft-edged shaft from the lamp to its light on the floor.
 fn add_beam(mesh: &mut Mesh, lamp: &Lamp, body: Rect, stage: Rect, pools: bool) {
     let Some(apex) = render::project(body, lamp.position) else {
@@ -270,31 +277,37 @@ fn add_beam(mesh: &mut Mesh, lamp: &Lamp, body: Rect, stage: Rect, pools: bool) 
     let left = *rim.iter().min_by(|a, b| side(a).total_cmp(&side(b))).expect("checked above");
     let right = *rim.iter().max_by(|a, b| side(a).total_cmp(&side(b))).expect("checked above");
 
-    // Strongest along the middle, fading to nothing at the edges, in from the top of the stage
-    // and a little toward the floor.
-    const ROWS: usize = 12;
-    let columns = 2 * BEAM_PROFILE.len() - 1;
+    // Strongest along the middle, fading to nothing at the edges and a little toward the floor.
+    // It also fades in from the top of the stage and out toward its sides: on the desktop
+    // nothing shows where the window ends, so a beam must not be cut off there.
+    const ROWS: usize = 16;
+    const COLUMNS: usize = 9;
     let fade_in = stage.height() * 0.12;
+    let fade_out = stage.width() * 0.12;
     let strength = BEAM_GLOW * lamp.strength;
+    // The lamps hang far above the stage: start where the beam comes in.
+    let enters = ((stage.top() - apex.y) / (middle.y - apex.y)).clamp(0.0, 0.95);
     let base = mesh.vertices.len() as u32;
     for row in 0..=ROWS {
-        let t = row as f32 / ROWS as f32;
+        let t = enters + (1.0 - enters) * row as f32 / ROWS as f32;
         let along = |end: Pos2| apex + (end - apex) * t;
         let (left, middle, right) = (along(left), along(middle), along(right));
-        for column in 0..columns {
+        // Out toward the floor too, so a beam that misses the podium ends softly in the air.
+        let level = strength * (1.0 - 0.3 * t) * (1.0 - smoothstep(0.78, 1.0, t));
+        for column in 0..COLUMNS {
             // From the left edge (-1) through the middle (0) to the right edge (1).
-            let across = column as f32 / (columns - 1) as f32 * 2.0 - 1.0;
+            let across = column as f32 / (COLUMNS - 1) as f32 * 2.0 - 1.0;
             let point = if across < 0.0 { middle + (left - middle) * -across } else { middle + (right - middle) * across };
-            let profile = BEAM_PROFILE[(across.abs() * (BEAM_PROFILE.len() - 1) as f32).round() as usize];
-            // Out toward the floor too, so a beam that misses the podium ends softly in the air.
-            let ends = 1.0 - smoothstep(0.78, 1.0, t);
-            let level = smoothstep(stage.top(), stage.top() + fade_in, point.y) * (1.0 - 0.3 * t) * ends * strength * profile;
-            mesh.colored_vertex(point, additive(lamp.color, level));
+            let profile = (0.5 * std::f32::consts::PI * across).cos().max(0.0);
+            let inside = smoothstep(stage.top(), stage.top() + fade_in, point.y)
+                * smoothstep(stage.left(), stage.left() + fade_out, point.x)
+                * smoothstep(stage.right(), stage.right() - fade_out, point.x);
+            mesh.colored_vertex(point, beam_color(lamp.color, level * profile * inside));
         }
         if row > 0 {
-            let top = base + (row as u32 - 1) * columns as u32;
-            let bottom = top + columns as u32;
-            for column in 0..columns as u32 - 1 {
+            let top = base + ((row - 1) * COLUMNS) as u32;
+            let bottom = top + COLUMNS as u32;
+            for column in 0..COLUMNS as u32 - 1 {
                 mesh.add_triangle(top + column, top + column + 1, bottom + column);
                 mesh.add_triangle(top + column + 1, bottom + column + 1, bottom + column);
             }
@@ -429,8 +442,19 @@ mod tests {
         let mut mesh = Mesh::default();
         add_beam(&mut mesh, &rig.lamps[3], body, stage, true);
         assert!(!mesh.vertices.is_empty());
-        // Light only adds: nothing covers what is behind it.
-        assert!(mesh.vertices.iter().all(|vertex| vertex.color.a() == 0));
+        // What is behind it shows through, even where two beams cross.
+        assert!(mesh.vertices.iter().all(|vertex| vertex.color.a() < 80));
+        // Nothing is cut off where the stage ends.
+        let mut wide = Mesh::default();
+        for lamp in &rig.lamps {
+            add_beam(&mut wide, lamp, body, body, false);
+        }
+        assert!(wide.vertices.iter().any(|vertex| !body.contains(vertex.pos)));
+        assert!(wide
+            .vertices
+            .iter()
+            .filter(|vertex| !body.contains(vertex.pos))
+            .all(|vertex| vertex.color == Color32::TRANSPARENT));
         // Its light lands around the dancer's feet, at the bottom of the box.
         let feet = render::project(body, Vec3::ZERO).unwrap();
         let pool = mesh.vertices[mesh.vertices.len() - 25].pos;

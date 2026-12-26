@@ -1,0 +1,143 @@
+# Tries Fossy Dancer on real Windows and macOS desktops: starts the app, drags the desktop dancer,
+# puts it on its podium, and has standard validators check the plugins. The pictures and logs are
+# attached to the run. Start it by hand before a release, or push a branch named try-something.
+name: Try
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['try-*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  GH_TOKEN: ${{ github.token }}
+  # A sample model by VirtualCast, Inc. (VRM Public License 1.0), only used on the spot.
+  MODEL: https://raw.githubusercontent.com/vrm-c/vrm-specification/837f156dbce43ad69183ce1bdab549961ae1c1ee/samples/Seed-san/vrm/Seed-san.vrm
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo xtask bundle fossy_dancer --release
+      - name: Get what the trial needs
+        run: |
+          python -m pip install --quiet pillow uiautomation
+          curl -sSfL --retry 5 -o Seed-san.vrm "$MODEL"
+          gh release download v1.0.4 --repo Tracktion/pluginval --pattern pluginval_Windows.zip
+          gh release download 0.4.1 --repo free-audio/clap-validator --pattern '*-windows.zip' --output clap-validator.zip
+          7z x -y -ovalidators pluginval_Windows.zip > /dev/null && 7z x -y -ovalidators clap-validator.zip > /dev/null
+          gh release download --repo pal1000/mesa-dist-win --pattern 'mesa3d-*-release-msvc.7z' --output mesa.7z
+          7z x -y -omesa mesa.7z x64 > /dev/null
+      # Mesa draws in software. Of its drivers, llvmpipe is the one that needs nothing else.
+      - name: Use the app
+        if: always()
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          cp mesa/x64/{opengl32,libgallium_wgl}.dll target/release/
+          cp mesa/x64/{opengl32,libgallium_wgl}.dll validators/
+          python scripts/try-app.py --model Seed-san.vrm target/release/fossy_dancer.exe pictures
+      - name: Validate the plugins
+        if: always()
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          # The four checks nih-plug's handling of saved states does not pass yet are only shown.
+          "$(find validators -name clap-validator.exe | head -n 1)" validate "target/bundled/Fossy Dancer.clap" > pictures/clap-validator.txt 2>&1 || true
+          tail -n 1 pictures/clap-validator.txt
+          validators/pluginval.exe --strictness-level 8 --validate "target/bundled/Fossy Dancer.vst3" > pictures/pluginval.txt || { tail -n 30 pictures/pluginval.txt; exit 1; }
+          tail -n 1 pictures/pluginval.txt
+      # Without Mesa, these machines have no OpenGL. The app has to say so, and the plugin has to
+      # leave its host running. This goes last: nothing but a person can close the message.
+      - name: Without OpenGL
+        if: always()
+        run: |
+          rm {target/release,validators}/{opengl32,libgallium_wgl}.dll
+          python scripts/try-app.py --expect-failure target/release/fossy_dancer.exe pictures/no-opengl
+          validators/pluginval.exe --strictness-level 5 --validate "target/bundled/Fossy Dancer.vst3" > pictures/no-opengl/pluginval.txt || { tail -n 30 pictures/no-opengl/pluginval.txt; exit 1; }
+          tail -n 1 pictures/no-opengl/pluginval.txt
+      - name: Install and uninstall the latest release
+        if: always()
+        shell: pwsh
+        run: |
+          gh release download --repo $env:GITHUB_REPOSITORY --pattern '*-setup.exe' --output setup.exe
+          Start-Process -Wait ./setup.exe /S
+          $files = @("$env:ProgramFiles\Fossy Dancer\Fossy Dancer.exe", "$env:CommonProgramFiles\VST3\Fossy Dancer.vst3", "$env:CommonProgramFiles\CLAP\Fossy Dancer.clap")
+          foreach ($file in $files) { if (!(Test-Path $file)) { throw "$file was not installed" } }
+          Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fossy Dancer' | Format-List DisplayName, DisplayVersion, InstallLocation
+          Start-Process -Wait "$env:ProgramFiles\Fossy Dancer\Uninstall.exe" /S
+          Start-Sleep 5
+          foreach ($file in $files) { if (Test-Path $file) { throw "$file was left behind" } }
+      - name: What Windows says about crashes
+        if: failure()
+        shell: pwsh
+        run: Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error' } -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows
+          path: pictures
+
+  macos:
+    name: ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo xtask bundle fossy_dancer --release
+      - name: Get what the trial needs
+        run: |
+          python3 -m venv tools && tools/bin/pip install --quiet pillow pyobjc-framework-Quartz
+          curl -sSfL --retry 5 -o Seed-san.vrm "$MODEL"
+          gh release download v1.0.4 --repo Tracktion/pluginval --pattern pluginval_macOS.zip
+          gh release download 0.4.1 --repo free-audio/clap-validator --pattern '*-macos-universal.zip' --output clap-validator.zip
+          unzip -qo pluginval_macOS.zip -d validators && unzip -qo clap-validator.zip -d validators
+          find validators -name '*.tar.gz' -exec tar xzf {} -C validators \;
+      # These machines have no graphics card. The app has to say so, and the plugin has to leave
+      # its host running.
+      - name: Without OpenGL
+        run: |
+          tools/bin/python scripts/try-app.py --expect-failure "target/bundled/Fossy Dancer.app/Contents/MacOS/Fossy Dancer" pictures/no-opengl
+          validators/pluginval.app/Contents/MacOS/pluginval --strictness-level 5 --validate "target/bundled/Fossy Dancer.vst3" > pictures/no-opengl/pluginval.txt || { tail -n 30 pictures/no-opengl/pluginval.txt; exit 1; }
+          tail -n 1 pictures/no-opengl/pluginval.txt
+      # The window library insists on a graphics card. For the trial, macOS's own software OpenGL
+      # has to do.
+      - name: Use the app
+        if: always()
+        run: |
+          sed -i '' '/NSOpenGLPFAAccelerated as u32/d' ~/.cargo/git/checkouts/baseview-*/*/src/gl/macos.rs
+          cargo clean --release -p baseview
+          cargo xtask bundle fossy_dancer --release
+          # A click on the wallpaper would push all windows aside.
+          defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool false
+          killall WindowManager || true
+          tools/bin/python scripts/try-app.py --model Seed-san.vrm "target/bundled/Fossy Dancer.app/Contents/MacOS/Fossy Dancer" pictures
+      - name: Validate the plugins
+        if: always()
+        run: |
+          "$(find validators -name clap-validator -type f | head -n 1)" validate "target/bundled/Fossy Dancer.clap" > pictures/clap-validator.txt 2>&1 || true
+          tail -n 1 pictures/clap-validator.txt
+          validators/pluginval.app/Contents/MacOS/pluginval --strictness-level 8 --validate "target/bundled/Fossy Dancer.vst3" > pictures/pluginval.txt || { tail -n 30 pictures/pluginval.txt; exit 1; }
+          tail -n 1 pictures/pluginval.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.machine }}
+          path: pictures

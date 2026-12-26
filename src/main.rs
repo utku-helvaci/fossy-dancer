@@ -22,10 +22,20 @@ fn main() {
     if args.iter().skip(1).any(|arg| arg == "--help" || arg == "-h") {
         println!("Fossy Dancer options:\n  --desktop  Show the dancer on the desktop from the start\n");
     }
+    // nih-plug draws the window at 100% unless told otherwise.
+    #[cfg(not(target_os = "macos"))]
+    if !args.iter().any(|arg| arg.starts_with("--dpi-scale")) {
+        if let Some(scale) = app::system_scale() {
+            args.push(format!("--dpi-scale={scale}"));
+        }
+    }
     if let Ok(executable) = std::env::current_exe() {
         app::set_standalone_executable(executable);
     }
-    nih_export_standalone_with_args::<FossyDancer, _>(args);
+    if let Err(panic) = std::panic::catch_unwind(|| nih_export_standalone_with_args::<FossyDancer, _>(args)) {
+        app::tell_failure(panic.as_ref());
+        std::process::exit(1);
+    }
 }
 
 /// Shows `--help` and log output in the console the app was started from, if any. A GUI

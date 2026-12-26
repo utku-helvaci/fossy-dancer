@@ -640,13 +640,11 @@ mod tests {
 /// Listens to a WAV file: `BEAT_WAV=song.wav cargo test --release hears_a_wav_file -- --ignored
 /// --nocapture` prints what is heard, second by second. Takes 16-bit PCM.
 #[cfg(test)]
-mod wav_check {
+pub(crate) mod wav_check {
     use super::*;
 
-    #[test]
-    #[ignore]
-    fn hears_a_wav_file() {
-        let path = std::env::var("BEAT_WAV").expect("set BEAT_WAV to a WAV file");
+    /// The sample rate and the left channel of a 16-bit WAV file.
+    pub(crate) fn read_wav(path: &std::path::Path) -> (f32, Vec<f32>) {
         let bytes = std::fs::read(path).unwrap();
         assert!(bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE", "not a WAV file");
         let (mut channels, mut rate, mut data) = (2usize, 44_100.0f32, &bytes[0..0]);
@@ -665,10 +663,17 @@ mod wav_check {
             }
             at += 8 + size + size % 2;
         }
-        let samples: Vec<f32> = data
+        let samples = data
             .chunks_exact(2 * channels)
             .map(|frame| f32::from(i16::from_le_bytes([frame[0], frame[1]])) / 32768.0)
             .collect();
+        (rate, samples)
+    }
+
+    #[test]
+    #[ignore]
+    fn hears_a_wav_file() {
+        let (rate, samples) = read_wav(std::path::Path::new(&std::env::var("BEAT_WAV").expect("set BEAT_WAV to a WAV file")));
         let mut tracker = BeatTracker::default();
         tracker.prepare(rate);
         let block = 512;

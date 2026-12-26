@@ -8,6 +8,7 @@
 //! needs about 60 times a second over its standard input, one JSON line at a time. The helper
 //! reports back on its standard output, and quits as soon as its input closes.
 
+mod outline;
 pub mod supervisor;
 pub mod window;
 

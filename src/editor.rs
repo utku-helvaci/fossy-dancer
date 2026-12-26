@@ -12,10 +12,11 @@ use crate::harmony::{Reading, Source};
 use crate::params::{has_midi_channel, DancerParams, ALL_MIDI_CHANNELS, MAX_MOVES};
 use crate::shared::{BeatSource, SharedState};
 use crate::stage::{background_color, text_color, DancerView, ViewSettings};
-use crate::{guide, updates};
+use crate::{failure, guide, updates};
 use nih_plug::prelude::*;
 use nih_plug_egui::egui::{self, vec2, Color32, Rect, RichText, Sense, Ui};
 use nih_plug_egui::{create_egui_editor, resizable_window::ResizableWindow, widgets::ParamSlider};
+use std::any::Any;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,7 +27,7 @@ pub fn create(
     desktop: Arc<DesktopDancer>,
 ) -> Option<Box<dyn Editor>> {
     let egui_state = params.editor_state.clone();
-    create_egui_editor(
+    let editor = create_egui_editor(
         params.editor_state.clone(),
         Stage::new(params, shared, desktop),
         |_ctx, stage| stage.opened(),
@@ -35,7 +36,37 @@ pub fn create(
                 .min_size(vec2(240.0, 240.0))
                 .show(ctx, egui_state.as_ref(), |ui| stage.ui(ui, setter));
         },
-    )
+    )?;
+    Some(Box::new(Guarded(editor)))
+}
+
+/// An editor that leaves the host running when its window cannot be opened.
+struct Guarded(Box<dyn Editor>);
+
+impl Editor for Guarded {
+    fn spawn(&self, parent: ParentWindowHandle, context: Arc<dyn GuiContext>) -> Box<dyn Any + Send> {
+        failure::guard_window(|| self.0.spawn(parent, context))
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+
+    fn set_scale_factor(&self, factor: f32) -> bool {
+        self.0.set_scale_factor(factor)
+    }
+
+    fn param_value_changed(&self, id: &str, normalized_value: f32) {
+        self.0.param_value_changed(id, normalized_value);
+    }
+
+    fn param_modulation_changed(&self, id: &str, modulation_offset: f32) {
+        self.0.param_modulation_changed(id, modulation_offset);
+    }
+
+    fn param_values_changed(&self) {
+        self.0.param_values_changed();
+    }
 }
 
 struct Stage {

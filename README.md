@@ -208,8 +208,19 @@ under the spotlights while Dm7, G7, C and Esus4 come in, as on the desktop and i
 window, to `target/podium-stage.png`. `FOSSY_SNAPSHOT_MODEL` picks the dancer (a model file, or
 `builtin`), `FOSSY_SNAPSHOT_PODIUM` the podium (a file, or `none`), and `FOSSY_SNAPSHOT_LIGHTS=0`
 turns the spotlights off. To try downloading a podium, run
-`FOSSY_DOWNLOAD_URL=https://… cargo test --lib downloads_a_link -- --ignored --nocapture`. To check an FBX
-motion against the BVH it was made from (by Blender, say), run
+`FOSSY_DOWNLOAD_URL=https://… cargo test --lib downloads_a_link -- --ignored --nocapture`.
+
+To measure how well it hears chords in audio, put songs whose chords you know in a folder, as
+`NAME.wav` (16-bit) with `NAME.txt` beside it (a line per chord: its start in seconds and its
+name, like `2.4 G7`), and run
+`CHORD_SONGS=folder cargo test --release --lib hears_the_chords_of_songs -- --ignored --nocapture`.
+
+`scripts/try-app.py` uses the app the way a person would on a Windows or macOS desktop: it drags
+the desktop dancer, clicks through its menu and takes pictures. The workflow **Try** runs it on
+GitHub's machines, together with pluginval and clap-validator, also without OpenGL; start it by
+hand under **Actions** before a release.
+
+To check an FBX motion against the BVH it was made from (by Blender, say), run
 `FOSSY_BVH=dance.bvh FOSSY_FBX=dance.fbx cargo test --lib matches_a_bvh_file -- --ignored --nocapture`.
 
 ## Using it
@@ -271,7 +282,8 @@ input, so route music into it (on PipeWire, connect a player's output to it in a
 qpwgraph) and it dances along. Without a beat, with `--backend jack` it follows JACK transport
 and dances to the MIDI notes it receives; on PipeWire, start it through `pw-jack`. Otherwise it
 dances at the tempo given with `--tempo`. Add `--desktop` to show the dancer on the desktop right
-away.
+away. The window follows your screen's scaling; on Linux and Windows, `--dpi-scale 1.5` sets it
+yourself.
 
 ### Desktop dancer
 
@@ -288,11 +300,13 @@ and keeps the same tempo.
   **Settings**.
 - **Podium** stands it on the podium chosen under **Settings** (see [Podiums](#podiums)), and
   **Spotlights** lights it with the chord spotlights (see [Seeing the harmony](#seeing-the-harmony)).
-  Both are off at first, so the dancer stays as it was. The beams only add light: clicks pass
-  through them to the windows below.
+  Both are off at first, so the dancer stays as it was. Clicks pass through the beams to the
+  windows below.
 - Clicks on the transparent parts of the window reach the windows below. With **Click-through**,
   clicks on the dancer pass through too. Turn it off under **Settings** to move the dancer
   again.
+- It stays off the taskbar, and clicking it leaves the keyboard to the program you use, so your
+  DAW's shortcuts keep working.
 - The project remembers whether the dancer is shown, where it is and how big it is.
 
 The window is drawn by the standalone app, which the plugin starts in the background and closes
@@ -336,9 +350,14 @@ The line under the dancer menu shows what Fossy Dancer hears, for example
 "C major · G7 (V7), from MIDI". Some tips:
 
 - MIDI is the most reliable source. Send it the notes of a chord track: a pad, a piano, a
-  chord clip.
-- From audio, it hears notes between C3 and B6 best. Drums and heavy distortion get in the
-  way, so put it after a harmonic instrument rather than on the master bus.
+  chord clip. Block chords, strums, stabs, a bass with chords on the off-beat and a melody on
+  top all work, and the sustain pedal counts. Chords broken into single notes need a few of them
+  before they are clear.
+- From audio, chords that sound together come through even in a full mix with drums, about half
+  a second after they start. Chords picked one note at a time are often mistaken, and heavy
+  distortion gets in the way.
+- A chord that turns into another within a quarter of a second, like the G of a strummed G7,
+  does not count as one of its own.
 - With **Sync changes** on, a new chord's move starts when the current row ends: within two
   beats at normal speed.
 - While it is on, notes no longer select moves directly. A move you pick by hand stays until
@@ -565,6 +584,9 @@ in release archives.
 - **The desktop dancer has a black background.** The window manager does not composite windows.
   On X11, start a compositor (picom, for example) or turn compositing on in your desktop's
   settings.
+- **"Fossy Dancer could not open its window", or the plugin's window stays empty.** The graphics
+  driver has no OpenGL 3.2. Install the latest driver from the graphics card's maker. Remote
+  desktops and virtual machines often have none.
 - **"Could not find the Fossy Dancer app".** The plugin needs the standalone app to show the
   desktop dancer. Install it as described in [Desktop dancer](#desktop-dancer), or set
   `FOSSY_DANCER_BIN` to its path.

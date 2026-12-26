@@ -16,6 +16,7 @@ mod dancer;
 mod desktop;
 mod download;
 mod editor;
+mod failure;
 mod guide;
 mod harmony;
 mod lights;
@@ -292,6 +293,41 @@ pub mod app {
     pub fn show_on_desktop_at_start() {
         crate::params::show_on_desktop_at_start();
     }
+
+    /// Tells the user that the app stopped because of `panic`. Started from its icon, it has no
+    /// terminal to say so in.
+    pub fn tell_failure(panic: &(dyn std::any::Any + Send)) {
+        crate::failure::tell(&crate::failure::no_start(panic));
+    }
+
+    /// How much larger than usual the system draws things on a high-resolution screen, such as
+    /// 1.5 for 150%, if it says so.
+    #[cfg(not(target_os = "macos"))]
+    pub fn system_scale() -> Option<f32> {
+        #[cfg(target_os = "linux")]
+        let dpi: f32 = {
+            // Desktops tell X11 programs through this resource, under Wayland too.
+            let (connection, _) = x11rb::connect(None).ok()?;
+            let resources = x11rb::resource_manager::new_from_default(&connection).ok()?;
+            resources.get_string("Xft.dpi", "")?.trim().parse().ok()?
+        };
+        #[cfg(windows)]
+        let dpi = {
+            use windows_sys::Win32::UI::HiDpi::{
+                GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
+            };
+            // SAFETY: neither has preconditions. A process that did not declare itself aware is
+            // told 96; the window does the same later on.
+            unsafe {
+                SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+                GetDpiForSystem() as f32
+            }
+        };
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let dpi = 96.0f32;
+        let scale = dpi / 96.0;
+        (scale.is_finite() && scale > 1.0).then_some(scale.min(4.0))
+    }
 }
 
 /// What happens to each incoming MIDI event.
@@ -334,6 +370,8 @@ impl MidiRouting {
                 shared.note(note, false);
                 harmony.note_off(note);
             }
+            // The sustain pedal.
+            NoteEvent::MidiCC { cc: 64, value, .. } if heard => harmony.pedal(value >= 0.5),
             // All sound off and all notes off.
             NoteEvent::MidiCC { cc: 120 | 123, .. } => {
                 shared.all_notes_off();
