@@ -3,6 +3,7 @@
 
 use crate::archive;
 use crate::catalog::{self, PODIUM_EXTENSIONS};
+use crate::language::tr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,7 +35,7 @@ impl Download {
             });
         if let Err(err) = spawned {
             if let Ok(mut slot) = result.lock() {
-                *slot = Some(Err(format!("Could not start the download: {err}")));
+                *slot = Some(Err(tr!("Could not start the download: {err}", err)));
             }
         }
         Self { result }
@@ -48,14 +49,14 @@ impl Download {
 
 fn fetch_into(link: &str, dir: &Path) -> Result<String, String> {
     if !(link.starts_with("https://") || link.starts_with("http://")) {
-        return Err(String::from("Paste a link that starts with https://"));
+        return Err(tr!("Paste a link that starts with https://").to_owned());
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .user_agent(concat!("fossy-dancer/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
-    let mut response = agent.get(link).call().map_err(|err| format!("Could not download it: {err}"))?;
+    let mut response = agent.get(link).call().map_err(|err| tr!("Could not download it: {err}", err))?;
     let final_link = ureq::ResponseExt::get_uri(&response).to_string();
     let disposition = response
         .headers()
@@ -67,13 +68,13 @@ fn fetch_into(link: &str, dir: &Path) -> Result<String, String> {
         .with_config()
         .limit(MAX_DOWNLOAD)
         .read_to_vec()
-        .map_err(|err| format!("Could not download it: {err}"))?;
+        .map_err(|err| tr!("Could not download it: {err}", err))?;
     save(&bytes, &file_name(disposition.as_deref(), &final_link), dir)
 }
 
 /// Saves downloaded bytes in `dir` as a podium, unpacking archives, and returns its id.
 fn save(bytes: &[u8], name: &str, dir: &Path) -> Result<String, String> {
-    std::fs::create_dir_all(dir).map_err(|err| format!("Could not create {}: {err}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|err| tr!("Could not create {file}: {err}", file = dir.display(), err))?;
     let stem = Path::new(name)
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -90,23 +91,22 @@ fn save(bytes: &[u8], name: &str, dir: &Path) -> Result<String, String> {
         });
         let Some(model) = models.first() else {
             let _ = std::fs::remove_dir_all(&folder);
-            return Err(String::from(
-                "The archive has no model in it: no .glb, .gltf, .vrm, .obj, .pmx or .pmd file",
-            ));
+            return Err(tr!("The archive has no model in it: no .glb, .gltf, .vrm, .obj, .pmx or .pmd file").to_owned());
         };
         return Ok(id_in(dir, model));
     }
 
     let extension = extension_of(Path::new(name)).or_else(|| sniff(bytes)).ok_or_else(|| {
-        String::from("This is not a model Fossy Dancer reads: give a .glb, .gltf, .vrm, .obj, .pmx or .pmd file, or a .zip with one")
+        tr!("This is not a model Fossy Dancer reads: give a .glb, .gltf, .vrm, .obj, .pmx or .pmd file, or a .zip with one").to_owned()
     })?;
     if extension == "gltf" && needs_other_files(bytes) {
-        return Err(String::from(
-            "This glTF file keeps its data in other files. Download the archive (.zip) with all of them instead.",
-        ));
+        return Err(tr!(
+            "This glTF file keeps its data in other files. Download the archive (.zip) with all of them instead."
+        )
+        .to_owned());
     }
     let path = unused(dir, &stem, Some(extension));
-    std::fs::write(&path, bytes).map_err(|err| format!("Could not save {}: {err}", path.display()))?;
+    std::fs::write(&path, bytes).map_err(|err| tr!("Could not save {file}: {err}", file = path.display(), err))?;
     Ok(id_in(dir, &path))
 }
 

@@ -15,6 +15,7 @@
 //! Everything that runs on the audio thread works on fixed-size data and never allocates;
 //! [`Analyzer::prepare`] allocates the audio buffers up front.
 
+use crate::language::tr;
 use std::f32::consts::TAU;
 
 /// Weight per pitch class, C = 0.
@@ -156,8 +157,12 @@ impl Key {
     /// Like "C major" or "F# minor".
     pub fn name(self) -> String {
         let names = if self.uses_flats() { NOTE_NAMES_FLAT } else { NOTE_NAMES_SHARP };
-        let mode = if self.minor { "minor" } else { "major" };
-        format!("{} {mode}", names[usize::from(self.tonic)])
+        let tonic = names[usize::from(self.tonic)];
+        if self.minor {
+            tr!("{tonic} minor", tonic)
+        } else {
+            tr!("{tonic} major", tonic)
+        }
     }
 
     /// The scale step (1 to 7) a chord on `root` stands on. Chords on notes outside the scale

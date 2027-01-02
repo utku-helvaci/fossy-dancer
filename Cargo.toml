@@ -1,10 +1,11 @@
 [workspace]
 members = ["xtask"]
+exclude = ["vendor"]
 resolver = "2"
 
 [package]
 name = "fossy_dancer"
-version = "0.8.1"
+version = "0.9.0"
 edition = "2021"
 rust-version = "1.81"
 description = "A tempo-synced dancing character plugin (CLAP, VST3 and standalone) that plays Fruity Dance-style sprite sheets and VRM models"
@@ -36,6 +37,8 @@ glutin = "0.32"
 glutin-winit = "0.5"
 raw-window-handle = "0.6"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# The language the user reads the system in.
+sys-locale = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -48,6 +51,8 @@ x11rb = { version = "0.13", features = ["resource_manager", "shape"] }
 objc2 = "0.5"
 
 [target.'cfg(windows)'.dependencies]
+# The version nih-plug uses.
+jack = "0.11"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 
 # Image decoding and the GUI are painfully slow without optimizations, even while developing.
@@ -62,3 +67,7 @@ strip = "symbols"
 inherits = "release"
 debug = true
 strip = "none"
+
+# nih-plug's version with later fixes; see its README.
+[patch."https://github.com/RustAudio/baseview.git"]
+baseview = { path = "vendor/baseview" }

@@ -20,7 +20,7 @@ fn main() {
         app::show_on_desktop_at_start();
     }
     if args.iter().skip(1).any(|arg| arg == "--help" || arg == "-h") {
-        println!("Fossy Dancer options:\n  --desktop  Show the dancer on the desktop from the start\n");
+        println!("{}\n", app::options_help());
     }
     // nih-plug draws the window at 100% unless told otherwise.
     #[cfg(not(target_os = "macos"))]
@@ -28,6 +28,12 @@ fn main() {
         if let Some(scale) = app::system_scale() {
             args.push(format!("--dpi-scale={scale}"));
         }
+    }
+    // Windows' sound cards ask for more at once than nih-plug can give, which ends its audio
+    // thread. So the app only opens one when it has something to hear or play.
+    #[cfg(windows)]
+    if !app::uses_sound(&args) {
+        args.push("--backend=dummy".to_owned());
     }
     if let Ok(executable) = std::env::current_exe() {
         app::set_standalone_executable(executable);

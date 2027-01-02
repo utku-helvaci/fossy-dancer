@@ -19,15 +19,20 @@ mod editor;
 mod failure;
 mod guide;
 mod harmony;
+mod language;
 mod lights;
+mod mouse;
 mod params;
 mod podium;
+#[cfg(test)]
+mod screen;
 mod sheet;
 mod shared;
 mod stage;
 mod sysex;
 mod updates;
 mod vrm;
+mod wheel_camera;
 
 use beat::BeatTracker;
 use desktop::supervisor::DesktopDancer;
@@ -289,9 +294,32 @@ pub mod app {
         crate::desktop::supervisor::set_standalone_executable(executable);
     }
 
+    /// Our own options, for `--help`.
+    pub fn options_help() -> String {
+        use crate::language::tr;
+        format!("{}\n  --desktop  {}", tr!("Fossy Dancer options:"), tr!("Show the dancer on the desktop from the start"))
+    }
+
     /// Starts with the dancer on the desktop.
     pub fn show_on_desktop_at_start() {
         crate::params::show_on_desktop_at_start();
+    }
+
+    /// Whether there is anything to hear or play on Windows: on a device named in the app's
+    /// options, or through JACK.
+    #[cfg(windows)]
+    pub fn uses_sound(args: &[String]) -> bool {
+        names_sound(args) || jack::Client::new("fossy_dancer", jack::ClientOptions::NO_START_SERVER).is_ok()
+    }
+
+    /// Whether the app's options name an audio backend or a sound or MIDI device.
+    #[cfg(any(windows, test))]
+    pub(crate) fn names_sound(args: &[String]) -> bool {
+        const DEVICES: [&str; 4] = ["--input-device", "--output-device", "--midi-input", "--midi-output"];
+        args.iter().skip(1).any(|arg| {
+            let name = arg.split('=').next().unwrap_or(arg);
+            name == "--backend" || DEVICES.contains(&name) || (arg.starts_with("-b") && !arg.starts_with("--"))
+        })
     }
 
     /// Tells the user that the app stopped because of `panic`. Started from its icon, it has no
@@ -409,6 +437,20 @@ nih_export_vst3!(FossyDancer);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_when_options_name_a_sound_device() {
+        let names_sound = |options: &str| {
+            let args: Vec<String> = std::iter::once("fossy-dancer").chain(options.split_whitespace()).map(String::from).collect();
+            app::names_sound(&args)
+        };
+        for options in ["--backend jack", "--backend=wasapi", "-b jack", "-bjack", "--midi-input Keys", "--input-device=Mic"] {
+            assert!(names_sound(options), "{options}");
+        }
+        for options in ["", "--tempo 90", "--desktop --dpi-scale=1.5", "--period-size 256"] {
+            assert!(!names_sound(options), "{options}");
+        }
+    }
 
     fn note_on(note: u8, velocity: f32) -> NoteEvent<RawSysEx> {
         NoteEvent::NoteOn {

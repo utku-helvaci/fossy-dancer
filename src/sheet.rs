@@ -6,6 +6,7 @@
 
 use crate::builtin;
 use crate::catalog::DancerEntry;
+use crate::language::tr;
 use image::{imageops, RgbaImage};
 use nih_plug_egui::egui::ColorImage;
 use std::path::{Path, PathBuf};
@@ -66,7 +67,7 @@ pub fn load(entry: &DancerEntry) -> Result<DecodedSheet, String> {
         }
         Some(path) => {
             let image = image::open(path)
-                .map_err(|err| format!("Could not read {}: {err}", path.display()))?
+                .map_err(|err| tr!("Could not read {file}: {err}", file = path.display(), err))?
                 .into_rgba8();
             let layout = Layout::new(image.width(), image.height(), read_row_names(path))?;
             Ok(slice(&entry.id, &image, layout))
@@ -126,6 +127,14 @@ fn classify_rows(names: &[String]) -> (Option<usize>, Vec<usize>) {
     (held_row, move_rows)
 }
 
+/// What rows without a name are called, before their number.
+const UNNAMED: &str = "Move ";
+
+/// The number in a name that we gave a row because it had none.
+pub fn number_of_unnamed(name: &str) -> Option<u32> {
+    name.strip_prefix(UNNAMED)?.parse().ok()
+}
+
 fn is_held_name(name: &str) -> bool {
     let name = name.trim().to_lowercase();
     name == "held" || name == "hold" || name.starts_with("held ")
@@ -143,16 +152,20 @@ impl Layout {
     fn new(width: u32, height: u32, names: Option<Vec<String>>) -> Result<Self, String> {
         let cell_width = width / FRAMES_PER_ROW as u32;
         if cell_width == 0 || height == 0 {
-            return Err(format!(
-                "The image is {width}x{height} pixels, too small for a sheet of {FRAMES_PER_ROW} \
-                 columns"
+            return Err(tr!(
+                "The image is {width}x{height} pixels, too small for a sheet of {columns} columns",
+                width,
+                height,
+                columns = FRAMES_PER_ROW
             ));
         }
 
         let mut warnings = Vec::new();
         if width % FRAMES_PER_ROW as u32 != 0 {
-            warnings.push(format!(
-                "its width ({width}) is not a multiple of {FRAMES_PER_ROW}"
+            warnings.push(tr!(
+                "its width ({width}) is not a multiple of {columns}",
+                width,
+                columns = FRAMES_PER_ROW
             ));
         }
 
@@ -161,17 +174,19 @@ impl Layout {
             names => {
                 let rows = guess_rows(cell_width, height);
                 warnings.push(match names {
-                    None => format!("there is no .txt file with row names, so {rows} rows were assumed"),
-                    Some(_) => format!("its .txt file has no usable row names, so {rows} rows were assumed"),
+                    None => tr!("there is no .txt file with row names, so {rows} rows were assumed", rows),
+                    Some(_) => tr!("its .txt file has no usable row names, so {rows} rows were assumed", rows),
                 });
-                (1..=rows).map(|row| format!("Move {row}")).collect()
+                (1..=rows).map(|row| format!("{UNNAMED}{row}")).collect()
             }
         };
 
         let rows = names.len() as u32;
         if height % rows != 0 {
-            warnings.push(format!(
-                "its height ({height}) is not a multiple of its {rows} rows"
+            warnings.push(tr!(
+                "its height ({height}) is not a multiple of its {rows} rows",
+                height,
+                rows
             ));
         }
 
@@ -179,7 +194,7 @@ impl Layout {
             cell_width,
             cell_height: height / rows,
             names,
-            warning: (!warnings.is_empty()).then(|| format!("This sheet loaded, but {}.", warnings.join("; "))),
+            warning: (!warnings.is_empty()).then(|| tr!("This sheet loaded, but {problems}.", problems = warnings.join("; "))),
         })
     }
 }

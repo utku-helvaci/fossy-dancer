@@ -25,7 +25,8 @@ if [[ "$platform" == windows-installer ]]; then
   rm -rf -- "$unpacked"
   mkdir -p -- "$unpacked"
   unzip -q "dist/$package.zip" -d "$unpacked"
-  makensis -V2 -DVERSION="$version" -DSOURCE="$unpacked/$package" \
+  # makensis starts from the script's folder, so it needs the whole path.
+  makensis -V2 -INPUTCHARSET UTF8 -DVERSION="$version" -DSOURCE="$(realpath -- "$unpacked/$package")" \
     -DOUTFILE="$repo_root/dist/$package-setup.exe" packaging/windows/installer.nsi
   echo "dist/$package-setup.exe"
   exit 0

@@ -4,6 +4,7 @@
 
 use crate::harmony::Mood;
 use crate::catalog::{self, DancerEntry, Kind};
+use crate::language::{tr, translated};
 use crate::lights::{self, ChordLight, StageLights};
 use crate::params::{Background, DancerParams, StoppedMode};
 use crate::podium::Podium;
@@ -16,11 +17,12 @@ use crate::vrm::render::{self, Placement, Renderer};
 use crate::vrm::Model;
 use glam::Vec3;
 use nih_plug_egui::egui::{
-    self, epaint::Vertex, pos2, vec2, Align2, Color32, FontId, ImageData, Mesh, Painter, Pos2,
-    Rect, Shape, TextureFilter, TextureHandle, TextureId, TextureOptions,
+    self, epaint::Vertex, pos2, vec2, Align2, Color32, ColorImage, FontId, ImageData, Mesh, Painter,
+    Pos2, Rect, Shape, TextureFilter, TextureHandle, TextureId, TextureOptions,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::Ordering;
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,6 +38,12 @@ const LIVE_NOTE_BEATS: f64 = 2.0;
 /// Held notes stop counting after this long without any note starting or ending, in case a
 /// note's end got lost (while the plugin was bypassed, say).
 const HELD_NOTE_LIMIT: Duration = Duration::from_secs(30);
+/// What is at least this opaque can be grabbed: the dancer and its podium, but not its
+/// reflection or the spotlights' beams.
+pub const SOLID_ALPHA: u8 = 110;
+/// How far beside the dancer, in points, a mouse button still gets hold of it, so that thin
+/// parts are easy to grab.
+const GRAB_REACH: f32 = 4.0;
 /// Space kept free around the dancer, in points.
 const MARGIN: f32 = 12.0;
 /// How much of a sprite sheet cell's height the dancer in it takes, for sizing podiums and
@@ -112,6 +120,85 @@ impl ViewSettings {
             podium: None,
             lights: None,
         }
+    }
+}
+
+/// A question to the next frame drawn: whether it shows the dancer, or the podium, at a point of
+/// the stage.
+#[derive(Debug, Clone)]
+pub struct Touch {
+    at: Pos2,
+    answer: Arc<AtomicU8>,
+}
+
+impl Touch {
+    const OPEN: u8 = 0;
+    const DANCER: u8 = 1;
+    const NOTHING: u8 = 2;
+
+    pub fn new(at: Pos2) -> Self {
+        Self {
+            at,
+            answer: Arc::new(AtomicU8::new(Self::OPEN)),
+        }
+    }
+
+    /// Whether the dancer is there. `None` until a frame has been drawn.
+    pub fn on_dancer(&self) -> Option<bool> {
+        match self.answer.load(Ordering::Acquire) {
+            Self::OPEN => None,
+            answer => Some(answer == Self::DANCER),
+        }
+    }
+
+    /// For tests without a drawing.
+    #[cfg(test)]
+    pub fn at(&self) -> Pos2 {
+        self.at
+    }
+
+    #[cfg(test)]
+    pub fn answer(&self, on_dancer: bool) {
+        if on_dancer {
+            self.hit();
+        }
+        self.settle();
+    }
+
+    /// Something drawn is there.
+    fn hit(&self) {
+        self.answer.store(Self::DANCER, Ordering::Release);
+    }
+
+    /// Everything is drawn: what has not been hit by now is beside the dancer.
+    fn settle(&self) {
+        let _ = self
+            .answer
+            .compare_exchange(Self::OPEN, Self::NOTHING, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+/// Paints a model, and answers `touch` if the model is there.
+fn paint_model(
+    rect: Rect,
+    renderer: &Arc<Mutex<Renderer>>,
+    frame: Arc<Frame>,
+    placement: Placement,
+    touch: Option<&Touch>,
+) -> egui::PaintCallback {
+    let (renderer, touch) = (renderer.clone(), touch.cloned());
+    egui::PaintCallback {
+        rect,
+        callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+            if let Ok(mut renderer) = renderer.lock() {
+                renderer.paint(painter.gl(), &info, &frame, &placement);
+                if let Some(touch) = touch.as_ref().filter(|touch| touch.on_dancer().is_none()) {
+                    if renderer.shows(painter.gl(), &info, &placement, touch.at, GRAB_REACH, SOLID_ALPHA) {
+                        touch.hit();
+                    }
+                }
+            }
+        })),
     }
 }
 
@@ -319,6 +406,36 @@ impl DancerView {
         &self.move_names
     }
 
+    /// A move's name to show: ours in the language spoken, and those from files as they are.
+    pub fn move_label(&self, index: usize) -> Cow<'_, str> {
+        let Some(name) = self.move_names.get(index) else {
+            return Cow::Borrowed("");
+        };
+        let ours = match &self.shown {
+            Some(Shown::Sheet { sheet, .. }) => sheet.id == crate::params::BUILTIN_DANCER,
+            Some(Shown::Model { .. }) => index < dance::HELD_ROW,
+            None => false,
+        };
+        match sheet::number_of_unnamed(name) {
+            Some(number) => Cow::Owned(tr!("Move {number}", number)),
+            None if ours => Cow::Borrowed(translated(name)),
+            None => Cow::Borrowed(name),
+        }
+    }
+
+    /// Loads what there is something to say about once more, to have it said in the language
+    /// spoken now.
+    pub fn say_again(&mut self) {
+        self.podium_failed = None;
+        if self.status.take().is_none() && self.credits().is_none() {
+            return;
+        }
+        let id = self.shown.as_ref().map(|shown| shown.id().to_owned());
+        if let Some(entry) = id.and_then(|id| self.catalog.iter().find(|entry| entry.id == id).cloned()) {
+            self.start_loading(entry);
+        }
+    }
+
     /// Who made the model on show and its license, for VRM models.
     pub fn credits(&self) -> Option<String> {
         match &self.shown {
@@ -339,9 +456,10 @@ impl DancerView {
                 Some(entry) => entry.clone(),
                 None => {
                     if self.status.is_none() {
-                        self.status = Some(format!(
-                            "Dancer \"{wanted}\" is not in {}. Showing the built-in dancer instead.",
-                            catalog::display_path(&catalog::user_dancer_dir())
+                        self.status = Some(tr!(
+                            "Dancer \"{name}\" is not in {folder}. Showing the built-in dancer instead.",
+                            name = wanted,
+                            folder = catalog::display_path(&catalog::user_dancer_dir())
                         ));
                     }
                     DancerEntry::builtin()
@@ -377,7 +495,7 @@ impl DancerView {
 
         match spawned {
             Ok(_) => self.loading = Some(Loading { id, result }),
-            Err(err) => self.status = Some(format!("Could not start loading the dancer: {err}")),
+            Err(err) => self.status = Some(tr!("Could not start loading the dancer: {err}", err)),
         }
     }
 
@@ -453,7 +571,7 @@ impl DancerView {
                     self.podium = Some(ShownPodium::new(podium));
                 }
                 Err(err) if id != crate::podium::BUILTIN_PODIUM => {
-                    self.podium_failed = Some((id, format!("{err}. Showing the built-in podium instead.")));
+                    self.podium_failed = Some((id, tr!("{err}. Showing the built-in podium instead.", err)));
                 }
                 Err(err) => self.podium_failed = Some((id, err)),
             }
@@ -493,7 +611,7 @@ impl DancerView {
                     result,
                 })
             }
-            Err(err) => self.podium_failed = Some((target.to_owned(), format!("Could not start loading the podium: {err}"))),
+            Err(err) => self.podium_failed = Some((target.to_owned(), tr!("Could not start loading the podium: {err}", err))),
         }
     }
 
@@ -583,11 +701,11 @@ impl DancerView {
         text_color: Color32,
         now: Instant,
     ) -> Option<Rect> {
-        self.draw_layered(painter, rect, settings, transport, held, text_color, now, &mut |_: &Painter| {})
+        self.draw_layered(painter, rect, settings, transport, held, text_color, now, None, &mut |_: &Painter| {})
     }
 
     /// Like [`DancerView::draw`], with `between` drawing over the podium and the spotlight beams
-    /// but under the dancer.
+    /// but under the dancer. Answers `touch`, if there is one, once the frame is painted.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_layered(
         &mut self,
@@ -598,6 +716,7 @@ impl DancerView {
         held: bool,
         text_color: Color32,
         now: Instant,
+        touch: Option<&Touch>,
         between: &mut dyn FnMut(&Painter),
     ) -> Option<Rect> {
         let (beat, dancing) = self.clock.tick(transport, settings.when_stopped, now);
@@ -611,7 +730,10 @@ impl DancerView {
         self.ensure_textures(painter.ctx(), settings.pixel_art);
         let Some(shown) = &self.shown else {
             between(painter);
-            let text = if self.loading.is_some() { "Loading…" } else { "No dancer" };
+            if let Some(touch) = touch {
+                touch.settle();
+            }
+            let text = if self.loading.is_some() { tr!("Loading…") } else { tr!("No dancer") };
             painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), text_color);
             return None;
         };
@@ -645,6 +767,7 @@ impl DancerView {
             Shown::Model { .. } => (vec2(framing.aspect, 1.0), framing.floor, framing.figure),
         };
         let podium = self.podium.as_ref().filter(|_| settings.podium.is_some());
+        let podium_shown = podium.is_some();
         let room = podium.map(|shown| PodiumRoom::of(&shown.podium, cell, floor, figure));
         let layout = Layout::new(rect, cell, floor, settings, painter.ctx().pixels_per_point(), room);
         let stage = stage_box(layout.body, floor, figure);
@@ -674,14 +797,7 @@ impl DancerView {
                 if let Some(error) = renderer.lock().ok().and_then(|renderer| renderer.error().map(str::to_owned)) {
                     self.podium_failed = Some((shown.podium.id.clone(), error));
                 }
-                painter.add(egui::PaintCallback {
-                    rect,
-                    callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
-                        if let Ok(mut renderer) = renderer.lock() {
-                            renderer.paint(painter.gl(), &info, &frame, &placement);
-                        }
-                    })),
-                });
+                painter.add(paint_model(rect, &renderer, frame, placement, touch));
             }
             draw_shadow(painter, stage);
         }
@@ -691,12 +807,19 @@ impl DancerView {
         between(painter);
 
         let drawn = match self.shown.as_mut().expect("checked above") {
-            Shown::Sheet { textures, .. } => {
+            Shown::Sheet { sheet, textures, .. } => {
                 let frame_position = (position - cycle) * FRAMES_PER_ROW as f64;
                 let frame = (frame_position as usize).min(FRAMES_PER_ROW - 1);
                 let between = frame_position.fract() as f32;
                 let light = rig.as_ref().map(lights::Rig::light_on_dancer);
                 draw_sheet(painter, &layout, &textures[row], frame, between, settings, light);
+                if let Some(touch) = touch {
+                    let blended = (settings.blend > 0.0).then_some((frame + 1) % FRAMES_PER_ROW);
+                    let frames = &sheet.rows[row].frames;
+                    if [Some(frame), blended].into_iter().flatten().any(|frame| shows(&frames[frame], layout.body, settings.mirror, touch.at)) {
+                        touch.hit();
+                    }
+                }
                 self.marks = None;
                 layout.body
             }
@@ -727,24 +850,28 @@ impl DancerView {
                 if let Some(rig) = &rig {
                     placement.spotlights = rig.spotlights();
                 }
-                let renderer = renderer.clone();
-                painter.add(egui::PaintCallback {
-                    rect,
-                    callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
-                        if let Ok(mut renderer) = renderer.lock() {
-                            renderer.paint(painter.gl(), &info, &frame, &placement);
-                        }
-                    })),
-                });
+                painter.add(paint_model(rect, renderer, Arc::new(frame), placement, touch));
                 layout.body
             }
         };
+        if let Some(touch) = touch {
+            // Models answer when they are painted, so the last word comes after them.
+            if podium_shown || matches!(self.shown, Some(Shown::Model { .. })) {
+                let touch = touch.clone();
+                painter.add(egui::PaintCallback {
+                    rect,
+                    callback: Arc::new(egui_glow::CallbackFn::new(move |_info, _painter| touch.settle())),
+                });
+            } else {
+                touch.settle();
+            }
+        }
 
         if self.loading.is_some() || self.podium_loading.is_some() {
             painter.text(
                 rect.left_bottom() + vec2(8.0, -8.0),
                 Align2::LEFT_BOTTOM,
-                "Loading…",
+                tr!("Loading…"),
                 FontId::proportional(12.0),
                 text_color,
             );
@@ -783,9 +910,10 @@ fn load_motions() -> (Arc<[Motion]>, Option<String>) {
         }
     }
     let problem = (!failed.is_empty()).then(|| {
-        format!(
-            "Could not use these motions: {}. Camera and face-only motions have no moves, and BVH and FBX motions need an animated human skeleton.",
-            failed.join(", ")
+        tr!(
+            "Could not use these motions: {files}. Camera and face-only motions have no moves, and BVH \
+             and FBX motions need an animated human skeleton.",
+            files = failed.join(", ")
         )
     });
     (Arc::from(motions), problem)
@@ -898,6 +1026,18 @@ impl Layout {
             uv_flipped: (depth > 0.0).then(|| Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 1.0 - depth))),
         }
     }
+}
+
+/// Whether a sheet's frame, drawn into `body`, shows the dancer at `point`, or close enough to it
+/// to grab it.
+fn shows(frame: &ColorImage, body: Rect, mirror: bool, point: Pos2) -> bool {
+    let [width, height] = frame.size;
+    let across = (point.x - body.left()) / body.width();
+    let across = if mirror { 1.0 - across } else { across };
+    let down = (point.y - body.top()) / body.height();
+    let columns = render::pixels_around(across, GRAB_REACH / body.width(), width);
+    let rows = render::pixels_around(down, GRAB_REACH / body.height(), height);
+    rows.into_iter().any(|y| columns.clone().any(|x| frame.pixels[y * width + x].a() >= SOLID_ALPHA))
 }
 
 fn draw_sheet(
@@ -1348,5 +1488,114 @@ mod snapshot {
         eprintln!("wrote {}", out.display());
         painter.destroy();
         drop(headless);
+    }
+}
+
+/// Compares where the mouse gets hold of a dancer with where the dancer is drawn, for the
+/// built-in dancer, the sheets in `assets/dancers` and the models in `assets/vrm`:
+/// `cargo test --release --lib grabs_what_is_drawn -- --ignored`.
+#[cfg(all(test, not(target_os = "macos")))]
+mod grabbing {
+    use super::*;
+    use crate::screen::Screen;
+
+    const SIZE: egui::Vec2 = vec2(440.0, 500.0);
+
+    /// How opaque the dancer (and its podium) is at every pixel, from it on black and on white.
+    fn opacity(screen: &mut Screen, draw: &mut dyn FnMut(&Painter, Option<&Touch>)) -> Vec<u8> {
+        let [black, white] = [Color32::BLACK, Color32::WHITE].map(|background| {
+            screen.frame(vec![], |ctx| {
+                let painter = ctx.layer_painter(egui::LayerId::background());
+                painter.rect_filled(ctx.screen_rect(), 0.0, background);
+                draw(&painter, None);
+            });
+            screen.image()
+        });
+        black
+            .pixels()
+            .zip(white.pixels())
+            .map(|(black, white)| 255 - white[1].saturating_sub(black[1]))
+            .collect()
+    }
+
+    #[test]
+    #[ignore]
+    fn grabs_what_is_drawn() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let mut dancers = vec![DancerEntry::builtin()];
+        for (folder, extension) in [("dancers", "png"), ("vrm", "vrm")] {
+            let mut files: Vec<_> = std::fs::read_dir(assets.join(folder)).into_iter().flatten().flatten().map(|file| file.path()).collect();
+            files.sort();
+            dancers.extend(files.into_iter().filter(|path| path.extension().is_some_and(|ext| ext == extension)).take(2).map(|path| {
+                let name = if extension == "vrm" { path.file_name() } else { path.file_stem() };
+                DancerEntry { id: name.unwrap().to_string_lossy().into_owned(), path: Some(path) }
+            }));
+        }
+        let transport = SharedState::default().snapshot();
+        for dancer in dancers {
+            for pixels_per_point in [1.0, 1.5] {
+                let mut screen = Screen::painted(SIZE, pixels_per_point);
+                let mut view = DancerView::new();
+                view.catalog = vec![dancer.clone()];
+                let started = Instant::now();
+                while view.shown.as_ref().map_or(true, |shown| shown.id() != dancer.id) {
+                    view.update(&dancer.id);
+                    assert!(started.elapsed() < Duration::from_secs(30), "{dancer:?}: {:?}", view.status());
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                for (mirror, podium, pixel_art) in [(false, false, false), (true, false, false), (true, true, false), (false, true, true)] {
+                    let settings = ViewSettings {
+                        dancer: dancer.id.clone(),
+                        active_move: 2,
+                        mirror,
+                        pixel_art,
+                        podium: podium.then(|| crate::podium::BUILTIN_PODIUM.to_owned()),
+                        when_stopped: StoppedMode::Freeze,
+                        offset: (0.08, 0.02),
+                        reflect: 0.0,
+                        ..ViewSettings::default()
+                    };
+                    let now = Instant::now();
+                    let stage = Rect::from_min_max(pos2(0.0, 40.0), SIZE.to_pos2());
+                    let mut draw = |painter: &Painter, touch: Option<&Touch>| {
+                        view.draw_layered(painter, stage, &settings, transport, false, Color32::WHITE, now, touch, &mut |_| {});
+                    };
+                    // The podium loads in the background.
+                    for _ in 0..40 {
+                        screen.frame(vec![], |ctx| draw(&ctx.layer_painter(egui::LayerId::background()), None));
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    let opacity = opacity(&mut screen, &mut draw);
+                    let width = (SIZE.x * pixels_per_point).round() as usize;
+                    // The most opaque pixel no further than `reach` from a point.
+                    let most = |at: Pos2, reach: f32| {
+                        let columns = render::pixels_around(at.x / SIZE.x, reach / SIZE.x, width);
+                        let rows = render::pixels_around(at.y / SIZE.y, reach / SIZE.y, opacity.len() / width);
+                        rows.flat_map(|y| columns.clone().map(move |x| (x, y))).map(|(x, y)| opacity[y * width + x]).max().unwrap_or(0)
+                    };
+                    // Pixel art is drawn in blocks, which reach a bit further.
+                    let blur = if pixel_art { 5.0 } else { 1.5 };
+                    let (mut on, mut beside) = (0, 0);
+                    for step in 0..320 {
+                        let at = pos2(8.0 + (step % 16) as f32 * 28.3, stage.top() + 6.0 + (step / 16) as f32 * 23.4);
+                        let (surely_on, surely_beside) = (most(at, 2.5) > 150, most(at, GRAB_REACH + blur) < 80);
+                        if surely_on == surely_beside {
+                            continue;
+                        }
+                        let touch = Touch::new(at);
+                        screen.frame(vec![], |ctx| draw(&ctx.layer_painter(egui::LayerId::background()), Some(&touch)));
+                        assert_eq!(
+                            touch.on_dancer(),
+                            Some(surely_on),
+                            "{} at {at:?}, mirror {mirror}, podium {podium}, pixel art {pixel_art}, scale {pixels_per_point}",
+                            dancer.id
+                        );
+                        if surely_on { on += 1 } else { beside += 1 }
+                    }
+                    eprintln!("{}: mirror {mirror}, podium {podium}, pixel art {pixel_art}, scale {pixels_per_point}: {on} on, {beside} beside", dancer.id);
+                    assert!(on > 5 && beside > 30, "{on} on, {beside} beside");
+                }
+            }
+        }
     }
 }

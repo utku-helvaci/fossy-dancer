@@ -7,9 +7,10 @@
 //! transparent. Drag the dancer to move the window, scroll to resize it, and right-click it for
 //! a menu.
 
-use super::outline::{Outline, SOLID_ALPHA};
+use super::outline::Outline;
 use super::{Report, Update, DEFAULT_SIZE, HELPER_FLAG, MAX_SIDE, MIN_SIDE, PROTOCOL};
-use crate::stage::DancerView;
+use crate::language::{self, tr};
+use crate::stage::{DancerView, SOLID_ALPHA};
 use egui_glow::glow::{self, HasContext};
 use glutin::config::{Config, ConfigTemplateBuilder, GlConfig};
 use glutin::context::{ContextApi, ContextAttributesBuilder, GlProfile, NotCurrentGlContext, PossiblyCurrentContext, Version};
@@ -99,7 +100,7 @@ pub fn run(args: &[String]) -> i32 {
         Ok(event_loop) => event_loop,
         Err(err) => {
             eprintln!("Could not open the desktop dancer window: {err}");
-            report(&Report::Status(format!("could not open a window: {err}")));
+            report(&Report::Status(tr!("could not open a window: {err}", err)));
             return 1;
         }
     };
@@ -252,8 +253,8 @@ impl App {
         let (window, config) = DisplayBuilder::new()
             .with_window_attributes(Some(attributes))
             .build(event_loop, template, pick_config)
-            .map_err(|err| format!("no suitable OpenGL setup: {err}"))?;
-        let window = Arc::new(window.ok_or("the window could not be created")?);
+            .map_err(|err| tr!("no suitable OpenGL setup: {err}", err))?;
+        let window = Arc::new(window.ok_or_else(|| tr!("the window could not be created"))?);
         // Windows makes the window transparent through its compositor whatever the
         // configuration says.
         if cfg!(not(windows)) && !config.supports_transparency().unwrap_or(true) {
@@ -275,7 +276,7 @@ impl App {
                 .create_context(&config, &desktop)
                 .or_else(|_| display.create_context(&config, &embedded))
         }
-        .map_err(|err| format!("no OpenGL 3.2 or OpenGL ES 3.0: {err}"))?;
+        .map_err(|err| tr!("no OpenGL 3.2 or OpenGL ES 3.0: {err}", err))?;
         let surface_attributes = window
             .build_surface_attributes(Default::default())
             .map_err(|err| err.to_string())?;
@@ -292,7 +293,7 @@ impl App {
         let version = gl.version();
         let (major, minor) = (version.major, version.minor);
         if (major, minor) < if version.is_embedded { (3, 0) } else { (3, 2) } {
-            return Err(format!("this computer offers only OpenGL {major}.{minor}, and 3.2 is needed"));
+            return Err(tr!("this computer offers only OpenGL {version}, and 3.2 is needed", version = format!("{major}.{minor}")));
         }
         let egui = egui_glow::EguiGlow::new(event_loop, gl.clone(), None, None, true);
         egui.egui_ctx.set_visuals(egui::Visuals::dark());
@@ -448,43 +449,43 @@ impl App {
                         if close_menu {
                             ui.close_menu();
                         }
-                        if ui.button("Bigger").clicked() {
+                        if ui.button(tr!("Bigger")).clicked() {
                             actions.push(Action::Resize(1.25));
                         }
-                        if ui.button("Smaller").clicked() {
+                        if ui.button(tr!("Smaller")).clicked() {
                             actions.push(Action::Resize(0.8));
                         }
                         let mut on_top = update.always_on_top;
-                        if ui.checkbox(&mut on_top, "Always on top").changed() {
+                        if ui.checkbox(&mut on_top, tr!("Always on top")).changed() {
                             report(&Report::AlwaysOnTop(on_top));
                         }
                         let mut podium = update.view.podium.is_some();
                         if ui
-                            .checkbox(&mut podium, "Podium")
-                            .on_hover_text("Choose the podium in Fossy Dancer's window")
+                            .checkbox(&mut podium, tr!("Podium"))
+                            .on_hover_text(tr!("Choose the podium in Fossy Dancer's window"))
                             .changed()
                         {
                             report(&Report::Podium(podium));
                         }
                         let mut spotlights = update.view.lights.is_some();
                         if ui
-                            .checkbox(&mut spotlights, "Spotlights")
-                            .on_hover_text("In the colors of the last four chords heard")
+                            .checkbox(&mut spotlights, tr!("Spotlights"))
+                            .on_hover_text(tr!("In the colors of the last four chords heard"))
                             .changed()
                         {
                             report(&Report::Spotlights(spotlights));
                         }
                         let mut click_through = update.click_through;
                         if ui
-                            .checkbox(&mut click_through, "Click-through")
-                            .on_hover_text("Turn this off in Fossy Dancer's window to move the dancer again")
+                            .checkbox(&mut click_through, tr!("Click-through"))
+                            .on_hover_text(tr!("Turn this off in Fossy Dancer's window to move the dancer again"))
                             .changed()
                         {
                             report(&Report::ClickThrough(click_through));
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button("Hide").clicked() {
+                        if ui.button(tr!("Hide")).clicked() {
                             actions.push(Action::Close);
                         }
                     });
@@ -692,7 +693,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             Err(err) => {
                 eprintln!("Could not open the desktop dancer window: {err}");
-                report(&Report::Status(format!("could not open a window: {err}")));
+                report(&Report::Status(tr!("could not open a window: {err}", err)));
                 self.exit_code = 1;
                 event_loop.exit();
             }
@@ -702,6 +703,10 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Update(update) => {
+                if update.language.is_some() && update.language != self.update.language {
+                    language::use_language(update.language);
+                    self.view.say_again();
+                }
                 self.update = *update;
                 self.received = Instant::now();
             }

@@ -12,6 +12,7 @@ mod outline;
 pub mod supervisor;
 pub mod window;
 
+use crate::language::Language;
 use crate::shared::TransportSnapshot;
 use crate::stage::ViewSettings;
 use serde::{Deserialize, Serialize};
@@ -113,6 +114,8 @@ pub struct Update {
     pub transport: WireTransport,
     pub always_on_top: bool,
     pub click_through: bool,
+    /// The language the plugin speaks.
+    pub language: Option<Language>,
 }
 
 /// What the helper tells the plugin.
@@ -162,6 +165,7 @@ mod tests {
             },
             always_on_top: true,
             click_through: false,
+            language: Some(Language::Turkish),
         };
         let line = serde_json::to_string(&update).unwrap();
         assert!(!line.contains('\n'));
@@ -170,6 +174,7 @@ mod tests {
         // An older or newer plugin may leave fields out.
         let partial: Update = serde_json::from_str(r#"{"view": {"dancer": "x"}}"#).unwrap();
         assert_eq!(partial.view.dancer, "x");
+        assert_eq!(partial.language, None);
         assert_eq!(partial.view.size, ViewSettings::default().size);
 
         // A desktop dancer from before podiums stays as it was.

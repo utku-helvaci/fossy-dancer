@@ -4,6 +4,7 @@ use super::constraint::{self, Constraint};
 use super::gltf::{Glb, Sampler};
 use super::humanoid::{Bone, Humanoid};
 use super::material::Material;
+use crate::language::{tr, translated};
 use glam::{Mat4, Quat, Vec3};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -181,22 +182,23 @@ pub struct Meta {
 impl Meta {
     /// One line for the user: what the model is, who made it and its license.
     pub fn summary(&self) -> String {
-        let mut text = self.title.clone().unwrap_or_else(|| String::from("Untitled model"));
-        if let Some(authors) = &self.authors {
-            text.push_str(&format!(" by {authors}"));
-        }
+        let title = self.title.as_deref().unwrap_or(tr!("Untitled model"));
+        let mut text = match &self.authors {
+            Some(authors) => tr!("{title} by {authors}", title, authors),
+            None => title.to_owned(),
+        };
         let mut terms = Vec::new();
         if let Some(license) = &self.license {
-            terms.push(license.clone());
+            terms.push(translated(license).to_owned());
         }
         if let Some(avatar_use) = &self.avatar_use {
-            terms.push(format!("avatar use: {avatar_use}"));
+            terms.push(tr!("avatar use: {who}", who = translated(avatar_use)));
         }
         if let Some(commercial_use) = &self.commercial_use {
-            terms.push(format!("commercial use: {commercial_use}"));
+            terms.push(tr!("commercial use: {how}", how = translated(commercial_use)));
         }
         if self.credit_required {
-            terms.push(String::from("credit required"));
+            terms.push(tr!("credit required").to_owned());
         }
         if !terms.is_empty() {
             text.push_str(&format!(" ({})", terms.join(", ")));
@@ -243,13 +245,13 @@ impl Model {
             return super::mmd::load(path, id);
         }
         let size = std::fs::metadata(path)
-            .map_err(|err| format!("Could not read {}: {err}", path.display()))?
+            .map_err(|err| tr!("Could not read {file}: {err}", file = path.display(), err))?
             .len();
         if size > MAX_FILE_SIZE {
-            return Err(format!("{} is too large to load", path.display()));
+            return Err(tr!("{file} is too large to load", file = path.display()));
         }
-        let bytes = std::fs::read(path).map_err(|err| format!("Could not read {}: {err}", path.display()))?;
-        Model::from_glb(&bytes, id).map_err(|err| format!("Could not load {}: {err}", path.display()))
+        let bytes = std::fs::read(path).map_err(|err| tr!("Could not read {file}: {err}", file = path.display(), err))?;
+        Model::from_glb(&bytes, id).map_err(|err| tr!("Could not load {file}: {err}", file = path.display(), err))
     }
 
     pub fn from_glb(bytes: &[u8], id: &str) -> Result<Model, String> {
@@ -260,7 +262,7 @@ impl Model {
         } else if let Some(vrm) = extensions.get("VRM") {
             (Version::Vrm0, vrm)
         } else {
-            return Err(String::from("This glTF file is not a VRM model (it has no VRM extension)"));
+            return Err(tr!("This glTF file is not a VRM model (it has no VRM extension)").to_owned());
         };
         let vrm0 = version == Version::Vrm0;
         let mut warnings = Vec::new();
@@ -277,7 +279,7 @@ impl Model {
         let humanoid = read_humanoid(&vrm["humanoid"]["humanBones"], vrm0, nodes.len());
         let missing = humanoid.missing_required();
         if !missing.is_empty() {
-            return Err(format!("The model's humanoid rig is missing bones: {missing:?}"));
+            return Err(tr!("The model's humanoid rig is missing bones: {bones}", bones = format!("{missing:?}")));
         }
 
         let mut materials: Vec<Material> = glb
@@ -346,9 +348,9 @@ impl Model {
         };
         model.bounds = model
             .rest_bounds()
-            .ok_or("The model has no visible meshes")?;
+            .ok_or_else(|| tr!("The model has no visible meshes"))?;
         if !warnings.is_empty() {
-            model.warning = Some(format!("This model loaded, but {}.", warnings.join("; ")));
+            model.warning = Some(tr!("This model loaded, but {problems}.", problems = warnings.join("; ")));
         }
         Ok(model)
     }
@@ -431,19 +433,19 @@ impl Model {
     pub fn load_prop(path: &Path, id: &str) -> Result<Model, String> {
         let extension = path.extension().map(|extension| extension.to_string_lossy().to_lowercase());
         let title = path.file_stem().map(|stem| stem.to_string_lossy().replace('_', " "));
-        let failed = |err: String| format!("Could not load {}: {err}", path.display());
+        let failed = |err: String| tr!("Could not load {file}: {err}", file = path.display(), err);
         match extension.as_deref() {
             Some("pmx" | "pmd") => return super::mmd::load_prop(path, id),
             Some("obj") => return super::obj::load(path, id).map_err(failed),
             _ => {}
         }
         let size = std::fs::metadata(path)
-            .map_err(|err| format!("Could not read {}: {err}", path.display()))?
+            .map_err(|err| tr!("Could not read {file}: {err}", file = path.display(), err))?
             .len();
         if size > MAX_FILE_SIZE {
-            return Err(format!("{} is too large to load", path.display()));
+            return Err(tr!("{file} is too large to load", file = path.display()));
         }
-        let bytes = std::fs::read(path).map_err(|err| format!("Could not read {}: {err}", path.display()))?;
+        let bytes = std::fs::read(path).map_err(|err| tr!("Could not read {file}: {err}", file = path.display(), err))?;
         let folder = path.parent().unwrap_or(Path::new("."));
         let (glb, problems) = if extension.as_deref() == Some("gltf") {
             Glb::parse_gltf(&bytes, folder).map_err(failed)?
@@ -452,7 +454,7 @@ impl Model {
             let problems = glb.load_external(Some(folder)).map_err(failed)?;
             (glb, problems)
         };
-        let warnings = if problems.is_empty() { Vec::new() } else { vec![format!("{} of its images could not be read", problems.len())] };
+        let warnings = if problems.is_empty() { Vec::new() } else { vec![tr!("{count} of its images could not be read", count = problems.len())] };
         Model::prop_from_glb(&glb, id, title, warnings).map_err(failed)
     }
 
@@ -506,9 +508,9 @@ impl Model {
             bounds: (Vec3::ZERO, Vec3::ZERO),
             warning: None,
         };
-        model.bounds = model.rest_bounds().ok_or("The model has no visible meshes")?;
+        model.bounds = model.rest_bounds().ok_or_else(|| tr!("The model has no visible meshes"))?;
         if !warnings.is_empty() {
-            model.warning = Some(format!("This model loaded, but {}.", warnings.join("; ")));
+            model.warning = Some(tr!("This model loaded, but {problems}.", problems = warnings.join("; ")));
         }
         Ok(model)
     }
@@ -595,7 +597,7 @@ pub(super) fn read_nodes(glb: &Glb) -> Result<Vec<Node>, String> {
     for parent in 0..count {
         for child in nodes[parent].children.clone() {
             if nodes[child].parent.is_some() || child == parent {
-                return Err(format!("Node {child} has more than one parent"));
+                return Err(tr!("Node {child} has more than one parent", child));
             }
             nodes[child].parent = Some(parent);
         }
@@ -729,7 +731,7 @@ fn read_meshes(
                     None => vec![Mat4::IDENTITY; joints.len()],
                 };
                 if inverse_bind.len() < joints.len() || joints.len() > u16::MAX as usize {
-                    return Err(String::from("A skin has fewer inverse bind matrices than joints"));
+                    return Err(tr!("A skin has fewer inverse bind matrices than joints").to_owned());
                 }
                 (joints, inverse_bind)
             }
@@ -821,7 +823,7 @@ fn read_meshes(
     }
 
     if skipped_primitives > 0 {
-        warnings.push(format!("{skipped_primitives} parts that are not triangle meshes were skipped"));
+        warnings.push(tr!("{count} parts that are not triangle meshes were skipped", count = skipped_primitives));
     }
     Ok(meshes)
 }
@@ -915,7 +917,7 @@ fn read_vertex_set(
     }
 
     if uvs.len() != count || joint_values.len() != count || weight_values.len() != count {
-        return Err(String::from("A mesh's vertex attributes have different lengths"));
+        return Err(tr!("A mesh's vertex attributes have different lengths").to_owned());
     }
     Ok(VertexSet {
         positions,
@@ -993,7 +995,7 @@ fn decode_images(
         }
     }
     if failed > 0 {
-        warnings.push(format!("{failed} of its textures could not be read"));
+        warnings.push(tr!("{count} of its textures could not be read", count = failed));
     }
     images
 }
@@ -1399,7 +1401,7 @@ fn read_vrm0_meta(meta: &Value) -> Meta {
         "CC_BY_NC_SA" => String::from("CC BY-NC-SA"),
         "CC_BY_ND" => String::from("CC BY-ND"),
         "CC_BY_NC_ND" => String::from("CC BY-NC-ND"),
-        _ => text(&meta["otherLicenseUrl"]).map_or_else(|| String::from("custom license"), |url| format!("license: {url}")),
+        _ => text(&meta["otherLicenseUrl"]).map_or_else(|| String::from("custom license"), |url| tr!("license: {url}", url)),
     });
     Meta {
         title: text(&meta["title"]),
@@ -1427,8 +1429,34 @@ fn read_vrm0_meta(meta: &Value) -> Meta {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use serde_json::json;
+
+    /// All the words we have for the terms of a model.
+    pub fn terms() -> Vec<String> {
+        let vrm0 = |license: &str, user: &str, usage: &str| {
+            read_vrm0_meta(&json!({
+                "licenseName": license, "allowedUserName": user, "commercialUssageName": usage,
+            }))
+        };
+        let vrm1 = |user: &str, usage: &str| {
+            read_vrm1_meta(&json!({ "avatarPermission": user, "commercialUsage": usage }))
+        };
+        [
+            vrm0("Redistribution_Prohibited", "OnlyAuthor", "Allow"),
+            vrm0("Other", "ExplicitlyLicensedPerson", "Disallow"),
+            vrm0("Other", "Everyone", "?"),
+            vrm1("onlyAuthor", "personalNonProfit"),
+            vrm1("onlySeparatelyLicensedPerson", "personalProfit"),
+            vrm1("everyone", "corporation"),
+            vrm1("?", "?"),
+        ]
+        .into_iter()
+        .flat_map(|meta| [meta.license, meta.avatar_use, meta.commercial_use])
+        .flatten()
+        .collect()
+    }
 
     /// Checks the models in `assets/vrm` (downloaded with `scripts/fetch-assets.sh`). Passes
     /// trivially on a fresh clone.

@@ -8,6 +8,7 @@
 use super::material::Material;
 use super::model::{decode_image_bytes, DecodedImage, Meta, MeshInstance, Model, Node, Primitive, RestPose, TextureRef, VertexSet};
 use super::humanoid::Humanoid;
+use crate::language::tr;
 use glam::{Mat4, Quat, Vec3};
 use serde_json::json;
 use std::collections::HashMap;
@@ -32,7 +33,7 @@ struct ObjMaterial {
 pub fn load(path: &Path, id: &str) -> Result<Model, String> {
     let size = std::fs::metadata(path).map_err(|err| err.to_string())?.len();
     if size > MAX_FILE_SIZE {
-        return Err(String::from("the file is too large"));
+        return Err(tr!("the file is too large").to_owned());
     }
     let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
     let text = String::from_utf8_lossy(&bytes);
@@ -76,12 +77,12 @@ pub(super) fn parse(text: &str, folder: &Path, id: &str, title: Option<String>) 
         };
         let rest: Vec<&str> = words.collect();
         match keyword {
-            "v" => positions.push(numbers::<3>(&rest).ok_or("a vertex position is broken")?),
+            "v" => positions.push(numbers::<3>(&rest).ok_or_else(|| tr!("a vertex position is broken"))?),
             "vt" => {
                 let [u, v] = numbers::<2>(&rest).unwrap_or([0.0, 0.0]);
                 uvs.push([u, 1.0 - v]);
             }
-            "vn" => normals.push(numbers::<3>(&rest).ok_or("a vertex normal is broken")?),
+            "vn" => normals.push(numbers::<3>(&rest).ok_or_else(|| tr!("a vertex normal is broken"))?),
             "f" => {
                 let corners: Vec<Corner> = rest
                     .iter()
@@ -93,7 +94,7 @@ pub(super) fn parse(text: &str, folder: &Path, id: &str, title: Option<String>) 
                         Some((position, uv, normal))
                     })
                     .collect::<Option<_>>()
-                    .ok_or("a face points at a vertex that does not exist")?;
+                    .ok_or_else(|| tr!("a face points at a vertex that does not exist"))?;
                 if corners.len() < 3 {
                     continue;
                 }
@@ -126,7 +127,7 @@ pub(super) fn parse(text: &str, folder: &Path, id: &str, title: Option<String>) 
             _ => {}
         }
         if positions.len() > MAX_VERTICES {
-            return Err(String::from("the model has too many vertices"));
+            return Err(tr!("the model has too many vertices").to_owned());
         }
     }
 
@@ -159,7 +160,7 @@ pub(super) fn parse(text: &str, folder: &Path, id: &str, title: Option<String>) 
                 indices.push(index);
             }
             if set.positions.len() > MAX_VERTICES {
-                return Err(String::from("the model has too many vertices"));
+                return Err(tr!("the model has too many vertices").to_owned());
             }
         }
         let slot = match used_materials.iter().position(|used| used == material) {
@@ -176,7 +177,7 @@ pub(super) fn parse(text: &str, folder: &Path, id: &str, title: Option<String>) 
         });
     }
     if primitives.iter().all(|primitive| primitive.indices.is_empty()) {
-        return Err(String::from("the file has no faces"));
+        return Err(tr!("the file has no faces").to_owned());
     }
 
     // Materials as glTF ones, so they look like any other model's; textures decoded once each.
@@ -263,9 +264,12 @@ pub(super) fn parse(text: &str, folder: &Path, id: &str, title: Option<String>) 
         bounds: (Vec3::ZERO, Vec3::ZERO),
         warning: None,
     };
-    model.bounds = model.rest_bounds().ok_or("the model has no visible faces")?;
+    model.bounds = model.rest_bounds().ok_or_else(|| tr!("the model has no visible faces"))?;
     if missing > 0 {
-        model.warning = Some(format!("This model loaded, but {missing} of its textures could not be read."));
+        model.warning = Some(tr!(
+            "This model loaded, but {problems}.",
+            problems = tr!("{count} of its textures could not be read", count = missing)
+        ));
     }
     Ok(model)
 }

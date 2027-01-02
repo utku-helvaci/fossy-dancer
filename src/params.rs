@@ -1,6 +1,7 @@
 use crate::chords::ChordColors;
 use crate::desktop::DesktopSettings;
 use crate::shared::{SharedState, DEFAULT_MOVE};
+use crate::wheel_camera::WheelCamera;
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use serde::{Deserialize, Serialize};
@@ -135,6 +136,9 @@ pub struct DancerParams {
     /// podium file's id.
     #[persist = "podium"]
     pub podium: Arc<RwLock<String>>,
+    /// How the chord wheels are looked at.
+    #[persist = "wheel-camera"]
+    pub wheel_camera: Arc<RwLock<WheelCamera>>,
 
     #[id = "move"]
     pub dance_move: IntParam,
@@ -206,6 +210,7 @@ impl DancerParams {
             midi_channels: Arc::new(AtomicU16::new(ALL_MIDI_CHANNELS)),
             chord_colors: Arc::new(RwLock::new(ChordColors::default())),
             podium: Arc::new(RwLock::new(crate::podium::BUILTIN_PODIUM.to_owned())),
+            wheel_camera: Arc::new(RwLock::new(WheelCamera::default())),
 
             dance_move: IntParam::new(
                 "Move",
@@ -287,6 +292,10 @@ impl DancerParams {
         self.chord_colors.read().map(|colors| colors.clone()).unwrap_or_default()
     }
 
+    pub fn wheel_camera(&self) -> WheelCamera {
+        self.wheel_camera.read().map(|camera| *camera).unwrap_or_default()
+    }
+
     /// The podium chosen, whether or not one is shown.
     pub fn selected_podium(&self) -> String {
         self.podium
@@ -333,6 +342,28 @@ mod tests {
         assert_eq!(reloaded.selected_podium(), "Neon stage/scene.gltf");
         assert!(reloaded.desktop_settings().podium);
         assert!(!reloaded.desktop_settings().spotlights);
+    }
+
+    #[test]
+    fn the_wheel_camera_is_saved_with_the_project() {
+        let params = DancerParams::new(Arc::new(SharedState::default()));
+        let camera = WheelCamera {
+            place: [0.4, 0.1],
+            view: [-0.7, 0.2],
+            tilt: [0.0, 0.9],
+        };
+        *params.wheel_camera.write().unwrap() = camera;
+        let mut saved = params.serialize_fields();
+
+        let reloaded = DancerParams::new(Arc::new(SharedState::default()));
+        assert_eq!(reloaded.wheel_camera(), WheelCamera::default());
+        reloaded.deserialize_fields(&saved);
+        assert_eq!(reloaded.wheel_camera(), camera);
+        // Projects from before there was a camera open with the usual one.
+        saved.remove("wheel-camera").expect("the camera is saved");
+        let older = DancerParams::new(Arc::new(SharedState::default()));
+        older.deserialize_fields(&saved);
+        assert_eq!(older.wheel_camera(), WheelCamera::default());
     }
 
     #[test]

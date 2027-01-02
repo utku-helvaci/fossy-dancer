@@ -6,6 +6,7 @@
 //! file produces an error instead of a panic, and files are only read from the model's own
 //! folder.
 
+use crate::language::tr;
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
@@ -172,11 +173,11 @@ pub struct Glb {
 impl Glb {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < 20 || &bytes[..4] != GLB_MAGIC {
-            return Err(String::from("This is not a binary glTF (.glb/.vrm) file"));
+            return Err(tr!("This is not a binary glTF (.glb/.vrm) file").to_owned());
         }
         let version = read_u32(bytes, 4)?;
         if version != 2 {
-            return Err(format!("glTF version {version} is not supported, only version 2"));
+            return Err(tr!("glTF version {version} is not supported, only version 2", version));
         }
         let total = (read_u32(bytes, 8)? as usize).min(bytes.len());
 
@@ -190,7 +191,7 @@ impl Glb {
             let end = start
                 .checked_add(length)
                 .filter(|&end| end <= total)
-                .ok_or("The file is truncated")?;
+                .ok_or_else(|| tr!("The file is truncated"))?;
             match kind {
                 CHUNK_JSON if json.is_none() => json = Some(&bytes[start..end]),
                 CHUNK_BIN if bin.is_empty() => bin = bytes[start..end].to_vec(),
@@ -200,10 +201,10 @@ impl Glb {
             offset = end + (4 - end % 4) % 4;
         }
 
-        let json: Value = serde_json::from_slice(json.ok_or("The file has no JSON chunk")?)
-            .map_err(|err| format!("The file's JSON is broken: {err}"))?;
+        let json: Value = serde_json::from_slice(json.ok_or_else(|| tr!("The file has no JSON chunk"))?)
+            .map_err(|err| tr!("The file's JSON is broken: {err}", err))?;
         let doc = Document::deserialize(&json)
-            .map_err(|err| format!("The file's glTF structure is broken: {err}"))?;
+            .map_err(|err| tr!("The file's glTF structure is broken: {err}", err))?;
         Ok(Self {
             doc,
             json,
@@ -217,12 +218,12 @@ impl Glb {
     /// folder, or from `data:` URIs.
     pub fn parse_gltf(bytes: &[u8], folder: &Path) -> Result<(Self, Vec<String>), String> {
         let json: Value =
-            serde_json::from_slice(bytes).map_err(|err| format!("The file's JSON is broken: {err}"))?;
+            serde_json::from_slice(bytes).map_err(|err| tr!("The file's JSON is broken: {err}", err))?;
         if json.pointer("/asset/version").and_then(Value::as_str).is_some_and(|version| !version.starts_with('2')) {
-            return Err(String::from("Only glTF 2.0 files are supported"));
+            return Err(tr!("Only glTF 2.0 files are supported").to_owned());
         }
         let doc = Document::deserialize(&json)
-            .map_err(|err| format!("The file's glTF structure is broken: {err}"))?;
+            .map_err(|err| tr!("The file's glTF structure is broken: {err}", err))?;
         let mut glb = Self {
             doc,
             json,
@@ -241,9 +242,9 @@ impl Glb {
         let mut buffers = Vec::new();
         for (index, buffer) in self.doc.buffers.iter().enumerate() {
             let data = match &buffer.uri {
-                Some(uri) => read_uri(uri, folder).map_err(|err| format!("Buffer {index}: {err}"))?,
+                Some(uri) => read_uri(uri, folder).map_err(|err| tr!("Buffer {index}: {err}", index, err))?,
                 None if index == 0 => std::mem::take(&mut self.bin),
-                None => return Err(format!("Buffer {index} has no data")),
+                None => return Err(tr!("Buffer {index} has no data", index)),
             };
             buffers.push(data);
         }
@@ -277,19 +278,19 @@ impl Glb {
             .doc
             .buffer_views
             .get(index)
-            .ok_or_else(|| format!("Buffer view {index} does not exist"))?;
+            .ok_or_else(|| tr!("Buffer view {index} does not exist", index))?;
         let buffer = match view.buffer {
             0 => &self.bin,
             other => self
                 .more_buffers
                 .get(other - 1)
-                .ok_or_else(|| format!("Buffer view {index} uses buffer {other}, which was not read"))?,
+                .ok_or_else(|| tr!("Buffer view {index} uses buffer {other}, which was not read", index, other))?,
         };
         let end = view
             .byte_offset
             .checked_add(view.byte_length)
             .filter(|&end| end <= buffer.len())
-            .ok_or_else(|| format!("Buffer view {index} lies outside the file"))?;
+            .ok_or_else(|| tr!("Buffer view {index} lies outside the file", index))?;
         Ok((&buffer[view.byte_offset..end], view.byte_stride))
     }
 
@@ -318,22 +319,25 @@ impl Glb {
             .doc
             .accessors
             .get(index)
-            .ok_or_else(|| format!("Accessor {index} does not exist"))?;
+            .ok_or_else(|| tr!("Accessor {index} does not exist", index))?;
         let available = type_components(&accessor.kind)
-            .ok_or_else(|| format!("Accessor {index} has an unknown type {}", accessor.kind))?;
+            .ok_or_else(|| tr!("Accessor {index} has an unknown type {kind}", index, kind = accessor.kind))?;
         if available != components {
-            return Err(format!(
-                "Accessor {index} has {available} components where {components} were expected"
+            return Err(tr!(
+                "Accessor {index} has {available} components where {components} were expected",
+                index,
+                available,
+                components
             ));
         }
         let value_size = component_size(accessor.component_type)
-            .ok_or_else(|| format!("Accessor {index} has an unknown component type"))?;
+            .ok_or_else(|| tr!("Accessor {index} has an unknown component type", index))?;
         let element_size = value_size * components;
         let total = accessor
             .count
             .checked_mul(components)
             .filter(|&total| total <= 64 << 20)
-            .ok_or_else(|| format!("Accessor {index} is too large"))?;
+            .ok_or_else(|| tr!("Accessor {index} is too large", index))?;
 
         let mut values = vec![T::default(); total];
         if let Some(view_index) = accessor.buffer_view {
@@ -349,13 +353,13 @@ impl Glb {
                 |bytes| convert(bytes, accessor.component_type, accessor.normalized),
                 &mut values,
             )
-            .ok_or_else(|| format!("Accessor {index} reads outside its buffer view"))?;
+            .ok_or_else(|| tr!("Accessor {index} reads outside its buffer view", index))?;
         }
 
         if let Some(sparse) = &accessor.sparse {
             let (index_view, _) = self.view(sparse.indices.buffer_view)?;
             let index_size = component_size(sparse.indices.component_type)
-                .ok_or_else(|| format!("Accessor {index} has unknown sparse index types"))?;
+                .ok_or_else(|| tr!("Accessor {index} has unknown sparse index types", index))?;
             let mut targets = vec![0u32; sparse.count];
             read_elements(
                 index_view,
@@ -367,7 +371,7 @@ impl Glb {
                 |bytes| component_as_u32(bytes, sparse.indices.component_type),
                 &mut targets,
             )
-            .ok_or_else(|| format!("Accessor {index} has broken sparse indices"))?;
+            .ok_or_else(|| tr!("Accessor {index} has broken sparse indices", index))?;
 
             let (value_view, _) = self.view(sparse.values.buffer_view)?;
             let mut replacements = vec![T::default(); sparse.count * components];
@@ -381,12 +385,12 @@ impl Glb {
                 |bytes| convert(bytes, accessor.component_type, accessor.normalized),
                 &mut replacements,
             )
-            .ok_or_else(|| format!("Accessor {index} has broken sparse values"))?;
+            .ok_or_else(|| tr!("Accessor {index} has broken sparse values", index))?;
 
             for (slot, target) in targets.into_iter().enumerate() {
                 let target = target as usize;
                 if target >= accessor.count {
-                    return Err(format!("Accessor {index} has a sparse index out of range"));
+                    return Err(tr!("Accessor {index} has a sparse index out of range", index));
                 }
                 values[target * components..(target + 1) * components]
                     .copy_from_slice(&replacements[slot * components..(slot + 1) * components]);
@@ -402,14 +406,14 @@ impl Glb {
             .doc
             .images
             .get(index)
-            .ok_or_else(|| format!("Image {index} does not exist"))?;
+            .ok_or_else(|| tr!("Image {index} does not exist", index))?;
         match image.buffer_view {
             Some(view) => Ok(self.view(view)?.0),
             None => self
                 .external_images
                 .get(index)
                 .and_then(Option::as_deref)
-                .ok_or_else(|| format!("Image {index} is not stored inside the file")),
+                .ok_or_else(|| tr!("Image {index} is not stored inside the file", index)),
         }
     }
 }
@@ -418,21 +422,21 @@ impl Glb {
 /// relative paths that stay inside the folder are followed.
 fn read_uri(uri: &str, folder: Option<&Path>) -> Result<Vec<u8>, String> {
     if let Some(data) = uri.strip_prefix("data:") {
-        let (header, payload) = data.split_once(',').ok_or("A data URI has no data")?;
+        let (header, payload) = data.split_once(',').ok_or_else(|| tr!("A data URI has no data"))?;
         return if header.ends_with(";base64") {
-            decode_base64(payload).ok_or_else(|| String::from("A data URI is not valid base64"))
+            decode_base64(payload).ok_or_else(|| tr!("A data URI is not valid base64").to_owned())
         } else {
             Ok(percent_decode(payload).into_bytes())
         };
     }
-    let folder = folder.ok_or_else(|| format!("{uri} is not inside the file"))?;
-    let path = relative_path(uri).ok_or_else(|| format!("{uri} is not a file next to the model"))?;
+    let folder = folder.ok_or_else(|| tr!("{uri} is not inside the file", uri))?;
+    let path = relative_path(uri).ok_or_else(|| tr!("{uri} is not a file next to the model", uri))?;
     let path = folder.join(path);
-    let size = std::fs::metadata(&path).map_err(|err| format!("Could not read {}: {err}", path.display()))?.len();
+    let size = std::fs::metadata(&path).map_err(|err| tr!("Could not read {file}: {err}", file = path.display(), err))?.len();
     if size > MAX_RESOURCE_SIZE {
-        return Err(format!("{} is too large to load", path.display()));
+        return Err(tr!("{file} is too large to load", file = path.display()));
     }
-    std::fs::read(&path).map_err(|err| format!("Could not read {}: {err}", path.display()))
+    std::fs::read(&path).map_err(|err| tr!("Could not read {file}: {err}", file = path.display(), err))
 }
 
 /// A URI reference as a relative path, if it is one that stays inside its folder: no scheme, no
@@ -529,7 +533,7 @@ fn read_u32(bytes: &[u8], at: usize) -> Result<u32, String> {
     bytes
         .get(at..at + 4)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .ok_or_else(|| String::from("The file is truncated"))
+        .ok_or_else(|| tr!("The file is truncated").to_owned())
 }
 
 fn type_components(kind: &str) -> Option<usize> {

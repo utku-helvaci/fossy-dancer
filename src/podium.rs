@@ -5,6 +5,7 @@
 //! floor it has on top under the dancer's feet.
 
 use crate::catalog;
+use crate::language::tr;
 use crate::vrm::Model;
 use glam::{Mat4, Vec2, Vec3};
 use std::sync::Arc;
@@ -19,7 +20,7 @@ pub const WIDTH: f32 = 0.85;
 /// The name to show for a podium id.
 pub fn label(id: &str) -> String {
     if id == BUILTIN_PODIUM {
-        format!("{BUILTIN_NAME} (built in)")
+        tr!("Round stage (built in)").to_owned()
     } else {
         catalog::podium_label(id)
     }
@@ -43,9 +44,10 @@ impl Podium {
             builtin_model()?
         } else {
             let entry = catalog::podiums().into_iter().find(|entry| entry.id == id).ok_or_else(|| {
-                format!(
-                    "Podium \"{id}\" is not in {}",
-                    catalog::display_path(&catalog::user_podium_dir())
+                tr!(
+                    "Podium \"{name}\" is not in {folder}",
+                    name = id,
+                    folder = catalog::display_path(&catalog::user_podium_dir())
                 )
             })?;
             Model::load_prop(&entry.path, id)?
@@ -58,7 +60,7 @@ impl Podium {
         let middle = Vec2::new((min.x + max.x) / 2.0, (min.z + max.z) / 2.0);
         let width = (max.x - min.x).max(max.z - min.z);
         if !(width > 1e-6 && width.is_finite()) {
-            return Err(String::from("The podium has no size"));
+            return Err(tr!("The podium has no size").to_owned());
         }
         let floor = floor_at(&model.rest_triangles(), middle).unwrap_or(max.y);
         let to_stage = Mat4::from_scale(Vec3::splat(WIDTH / width))

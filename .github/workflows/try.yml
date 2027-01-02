@@ -122,8 +122,7 @@ jobs:
       - name: Use the app
         if: always()
         run: |
-          sed -i '' '/NSOpenGLPFAAccelerated as u32/d' ~/.cargo/git/checkouts/baseview-*/*/src/gl/macos.rs
-          cargo clean --release -p baseview
+          sed -i '' '/NSOpenGLPFAAccelerated as u32/d' vendor/baseview/src/gl/macos.rs
           cargo xtask bundle fossy_dancer --release
           # A click on the wallpaper would push all windows aside.
           defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool false

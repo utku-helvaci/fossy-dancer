@@ -9,6 +9,7 @@
 //! context and never touches OpenGL when dropped; call [`Renderer::destroy`] while the context
 //! is still current to free them early.
 
+use crate::language::tr;
 use super::material::{AlphaMode, Material, OutlineMode};
 use super::model::Model;
 use super::performer::Frame;
@@ -16,6 +17,7 @@ use egui_glow::glow::{self, HasContext};
 use glam::{Mat4, Vec2, Vec3};
 use nih_plug_egui::egui::{self, pos2, PaintCallbackInfo, Rect};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// How much of the model's height is shown above its head, for raised arms.
@@ -97,6 +99,25 @@ impl Placement {
             glow: None,
         }
     }
+
+    /// Where the model is drawn on screen, unless nothing of it can be seen.
+    fn visible_canvas(&self, info: &PaintCallbackInfo) -> Option<Rect> {
+        let visible = info.clip_rect.intersect(info.viewport);
+        let canvas = match self.canvas {
+            Some(canvas) => canvas.intersect(visible),
+            None => canvas(self.body, visible),
+        };
+        (canvas.width() >= 1.0 && canvas.height() >= 1.0).then_some(canvas)
+    }
+}
+
+/// The pixels, of `count` in a row, no further than `reach` from `at`, both as fractions of the
+/// whole row.
+pub fn pixels_around(at: f32, reach: f32, count: usize) -> Range<usize> {
+    let end = count as f32;
+    let first = ((at - reach) * end).floor().clamp(0.0, end);
+    let last = ((at + reach) * end).floor().clamp(-1.0, end - 1.0);
+    first as usize..(last + 1.0) as usize
 }
 
 /// The most spotlights a model is lit by.
@@ -149,14 +170,9 @@ impl Renderer {
 
     /// Draws the model into the callback's area. Call it from an `egui_glow` paint callback.
     pub fn paint(&mut self, gl: &glow::Context, info: &PaintCallbackInfo, frame: &Frame, placement: &Placement) {
-        let visible = info.clip_rect.intersect(info.viewport);
-        let canvas = match placement.canvas {
-            Some(canvas) => canvas.intersect(visible),
-            None => canvas(placement.body, visible),
-        };
-        if canvas.width() < 1.0 || canvas.height() < 1.0 {
+        let Some(canvas) = placement.visible_canvas(info) else {
             return;
-        }
+        };
         let scale = if placement.pixel_art { PIXEL_ART_SCALE } else { 1.0 };
         let pixels = canvas.size() * info.pixels_per_point * scale;
         // Shrink both sides alike, so the image keeps its shape.
@@ -187,6 +203,51 @@ impl Renderer {
             gpu.composite(gl, texture, info.viewport, canvas, placement);
             gpu.restore_state(gl);
         }
+    }
+
+    /// Whether the picture just painted shows the model at `point` on screen, or no further from
+    /// it than `reach`, at least as opaque as `alpha`. Call it right after [`Renderer::paint`],
+    /// with the same arguments.
+    pub fn shows(
+        &self,
+        gl: &glow::Context,
+        info: &PaintCallbackInfo,
+        placement: &Placement,
+        point: egui::Pos2,
+        reach: f32,
+        alpha: u8,
+    ) -> bool {
+        let Some(targets) = self.gpu.as_ref().and_then(|gpu| gpu.targets.as_ref()).filter(|_| self.error.is_none()) else {
+            return false;
+        };
+        let Some(canvas) = placement.visible_canvas(info) else {
+            return false;
+        };
+        let across = (point.x - canvas.left()) / canvas.width();
+        let across = if placement.mirror { 1.0 - across } else { across };
+        // OpenGL counts rows from the bottom.
+        let up = (canvas.bottom() - point.y) / canvas.height();
+        let columns = pixels_around(across, reach / canvas.width(), targets.width as usize);
+        let rows = pixels_around(up, reach / canvas.height(), targets.height as usize);
+        if columns.is_empty() || rows.is_empty() {
+            return false;
+        }
+        let mut pixels = vec![0u8; columns.len() * rows.len() * 4];
+        unsafe {
+            let bound = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(targets.resolve_framebuffer));
+            gl.read_pixels(
+                columns.start as i32,
+                rows.start as i32,
+                columns.len() as i32,
+                rows.len() as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut pixels)),
+            );
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, bound);
+        }
+        pixels.chunks_exact(4).any(|pixel| pixel[3] >= alpha)
     }
 
     /// Renders the model into an offscreen image of `width` × `height` pixels and returns its
@@ -340,7 +401,7 @@ impl Program {
                 let log = gl.get_shader_info_log(shader);
                 gl.delete_shader(shader);
                 gl.delete_program(program);
-                return Err(format!("The 3D shader did not compile: {log}"));
+                return Err(tr!("The 3D shader did not compile: {log}", log));
             }
             gl.attach_shader(program, shader);
             shaders.push(shader);
@@ -356,7 +417,7 @@ impl Program {
         if !gl.get_program_link_status(program) {
             let log = gl.get_program_info_log(program);
             gl.delete_program(program);
-            return Err(format!("The 3D shader did not link: {log}"));
+            return Err(tr!("The 3D shader did not link: {log}", log));
         }
         let uniforms = uniforms
             .iter()
@@ -668,7 +729,7 @@ impl Gpu {
     unsafe fn new(gl: &glow::Context, model: &Model) -> Result<Self, String> {
         let version = gl.version();
         if version.major < 3 {
-            return Err(String::from("Drawing 3D models needs OpenGL 3.2 or OpenGL ES 3.0"));
+            return Err(tr!("Drawing 3D models needs OpenGL 3.2 or OpenGL ES 3.0").to_owned());
         }
         let model_program = Program::new(
             gl,
@@ -978,7 +1039,7 @@ impl Gpu {
         };
         if status != glow::FRAMEBUFFER_COMPLETE {
             targets.destroy(gl);
-            return Err(format!("Could not create a 3D drawing surface (status {status:#x})"));
+            return Err(tr!("Could not create a 3D drawing surface (status {status})", status = format!("{status:#x}")));
         }
         self.targets = Some(targets);
         Ok(())
@@ -1367,6 +1428,18 @@ fn bytes_of(values: &[f32]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_pixels_around_a_place() {
+        assert_eq!(pixels_around(0.5, 0.0, 10), 5..6);
+        assert_eq!(pixels_around(0.55, 0.1, 10), 4..7);
+        // Only as far as the picture goes.
+        assert_eq!(pixels_around(0.0, 0.2, 10), 0..3);
+        assert_eq!(pixels_around(1.0, 0.2, 10), 8..10);
+        assert!(pixels_around(-0.5, 0.2, 10).is_empty());
+        assert!(pixels_around(1.5, 0.2, 10).is_empty());
+        assert!(pixels_around(f32::NAN, 0.2, 10).is_empty());
+    }
 
     #[test]
     fn the_canvas_grows_evenly_within_the_visible_area() {

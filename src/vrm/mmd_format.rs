@@ -5,6 +5,7 @@
 //! Written from the publicly documented file layouts. PMD and VMD text is Shift-JIS, PMX text is
 //! UTF-16 or UTF-8.
 
+use crate::language::tr;
 use glam::{Vec2, Vec3, Vec4};
 
 /// Text in PMD and VMD files.
@@ -31,7 +32,7 @@ impl<'a> Reader<'a> {
 
     pub fn bytes(&mut self, count: usize) -> Result<&'a [u8], String> {
         let end = self.at.checked_add(count).filter(|&end| end <= self.bytes.len());
-        let end = end.ok_or_else(|| String::from("the file ends too soon"))?;
+        let end = end.ok_or_else(|| tr!("the file ends too soon").to_owned())?;
         let bytes = &self.bytes[self.at..end];
         self.at = end;
         Ok(bytes)
@@ -83,7 +84,7 @@ impl<'a> Reader<'a> {
     /// A count of items, each at least `item_size` bytes, that must fit in what is left.
     pub fn count(&self, count: usize, item_size: usize) -> Result<usize, String> {
         if count.saturating_mul(item_size.max(1)) > self.remaining() {
-            return Err(String::from("a count in the file is larger than the file"));
+            return Err(tr!("a count in the file is larger than the file").to_owned());
         }
         Ok(count)
     }
@@ -211,7 +212,7 @@ pub fn parse(bytes: &[u8]) -> Result<MmdModel, String> {
     } else if bytes.starts_with(b"Pmd") {
         parse_pmd(bytes)
     } else {
-        Err(String::from("This is not a PMX or PMD model"))
+        Err(tr!("This is not a PMX or PMD model").to_owned())
     }
 }
 
@@ -230,7 +231,7 @@ struct PmxGlobals {
 impl PmxGlobals {
     fn text(&self, reader: &mut Reader) -> Result<String, String> {
         let length = reader.i32()?;
-        let length = usize::try_from(length).map_err(|_| String::from("a text has a negative length"))?;
+        let length = usize::try_from(length).map_err(|_| tr!("a text has a negative length").to_owned())?;
         let bytes = reader.bytes(length)?;
         Ok(if self.utf8 {
             String::from_utf8_lossy(bytes).into_owned()
@@ -245,7 +246,7 @@ impl PmxGlobals {
         Ok(match self.vertex_index {
             1 => usize::from(reader.u8()?),
             2 => usize::from(reader.u16()?),
-            _ => usize::try_from(reader.i32()?).map_err(|_| String::from("a vertex index is negative"))?,
+            _ => usize::try_from(reader.i32()?).map_err(|_| tr!("a vertex index is negative").to_owned())?,
         })
     }
 
@@ -285,16 +286,16 @@ fn parse_pmx(bytes: &[u8]) -> Result<MmdModel, String> {
     reader.skip(4)?;
     let version = reader.f32()?;
     if !(1.9..2.2).contains(&version) {
-        return Err(format!("PMX version {version} is not supported"));
+        return Err(tr!("PMX version {version} is not supported", version));
     }
     let global_count = usize::from(reader.u8()?);
     let globals = reader.bytes(global_count)?;
     if globals.len() < 8 {
-        return Err(String::from("the PMX header is incomplete"));
+        return Err(tr!("the PMX header is incomplete").to_owned());
     }
     let size = |value: u8| match value {
         1 | 2 | 4 => Ok(usize::from(value)),
-        _ => Err(String::from("the PMX header has an unknown index size")),
+        _ => Err(tr!("the PMX header has an unknown index size").to_owned()),
     };
     let g = PmxGlobals {
         utf8: globals[0] == 1,
@@ -358,7 +359,7 @@ fn parse_pmx(bytes: &[u8]) -> Result<MmdModel, String> {
                     weights = [1.0, 0.0, 0.0, 0.0];
                 }
             }
-            other => return Err(format!("unknown vertex weight type {other}")),
+            other => return Err(tr!("unknown vertex weight type {kind}", kind = other)),
         }
         let _edge_scale = reader.f32()?;
         model.vertices.push(Vertex { position, normal, uv, bones, weights });
@@ -369,7 +370,7 @@ fn parse_pmx(bytes: &[u8]) -> Result<MmdModel, String> {
     model.indices.reserve(index_count);
     for _ in 0..index_count {
         let index = g.vertex(&mut reader)?;
-        model.indices.push(u32::try_from(index).map_err(|_| String::from("a vertex index is too large"))?);
+        model.indices.push(u32::try_from(index).map_err(|_| tr!("a vertex index is too large").to_owned())?);
     }
 
     let texture_count = usize::try_from(reader.i32()?).unwrap_or(0);
@@ -530,7 +531,7 @@ fn parse_pmx(bytes: &[u8]) -> Result<MmdModel, String> {
                 }
                 MorphKind::Other
             }
-            other => return Err(format!("unknown morph type {other}")),
+            other => return Err(tr!("unknown morph type {kind}", kind = other)),
         };
         model.morphs.push(Morph { name, english, kind });
     }

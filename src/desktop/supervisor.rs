@@ -3,6 +3,7 @@
 
 use super::{DesktopSettings, Report, Update, HELPER_FLAG, PROTOCOL};
 use crate::chord_view::ChordHistory;
+use crate::language::{self, tr};
 use crate::params::DancerParams;
 use crate::shared::SharedState;
 use crate::stage::ViewSettings;
@@ -85,7 +86,7 @@ impl DesktopDancer {
                 if !closed_by_user && wanted {
                     // Do not restart a helper that keeps failing.
                     self.set_shown(false);
-                    self.set_status(Some(String::from("The desktop dancer stopped unexpectedly.")));
+                    self.set_status(Some(tr!("The desktop dancer stopped unexpectedly.").to_owned()));
                 }
                 return;
             }
@@ -148,7 +149,7 @@ impl DesktopDancer {
         }
         let mut child = command
             .spawn()
-            .map_err(|err| format!("Could not start the desktop dancer ({}): {err}", executable.display()))?;
+            .map_err(|err| tr!("Could not start the desktop dancer ({file}): {err}", file = executable.display(), err))?;
 
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
@@ -241,6 +242,7 @@ fn feed(mut stdin: ChildStdin, params: &DancerParams, shared: &SharedState, stop
             transport: shared.snapshot().into(),
             always_on_top: settings.always_on_top,
             click_through: settings.click_through,
+            language: Some(language::current()),
         };
         let Ok(mut line) = serde_json::to_vec(&update) else {
             break;
@@ -273,7 +275,7 @@ fn apply_report(report: Report, params: &DancerParams, status: &Mutex<Option<Str
         }
         Report::Status(text) => {
             if let Ok(mut status) = status.lock() {
-                *status = (!text.is_empty()).then(|| format!("Desktop dancer: {text}"));
+                *status = (!text.is_empty()).then(|| tr!("Desktop dancer: {text}", text));
             }
         }
     }
@@ -347,10 +349,11 @@ fn helper_executable() -> Result<PathBuf, String> {
         .filter(|path| path.is_file())
         .find(|path| own.is_none() || path.canonicalize().ok() != own)
         .ok_or_else(|| {
-            String::from(
+            tr!(
                 "Could not find the Fossy Dancer app, which shows the desktop dancer. Install it as \
-                 the README describes, or set FOSSY_DANCER_BIN to its location.",
+                 the README describes, or set FOSSY_DANCER_BIN to its location."
             )
+            .to_owned()
         })
 }
 

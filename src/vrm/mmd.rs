@@ -14,6 +14,7 @@ use super::model::{
     MeshInstance, Meta, Model, MorphBind, MorphTarget, Node, Preset, Primitive, RestPose, SpringPair,
     SpringSettings, Tail, TextureRef, VertexSet,
 };
+use crate::language::tr;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,6 +32,8 @@ const LIGHT: f32 = 0.6;
 /// How much darker the shaded side gets with one of MMD's own toon textures, which models do not
 /// ship.
 const SHARED_TOON_SHADE: f32 = 0.82;
+/// How a model may be used, which its files only say in words.
+pub const TERMS: &str = "MMD model: see the terms in its readme";
 
 /// A position in MMD's coordinates, in meters in the model's.
 pub fn position(mmd: Vec3) -> Vec3 {
@@ -151,29 +154,29 @@ impl Names {
 
 pub fn load(path: &Path, id: &str) -> Result<Model, String> {
     let size = std::fs::metadata(path)
-        .map_err(|err| format!("Could not read {}: {err}", path.display()))?
+        .map_err(|err| tr!("Could not read {file}: {err}", file = path.display(), err))?
         .len();
     if size > MAX_FILE_SIZE {
-        return Err(format!("{} is too large to load", path.display()));
+        return Err(tr!("{file} is too large to load", file = path.display()));
     }
-    let bytes = std::fs::read(path).map_err(|err| format!("Could not read {}: {err}", path.display()))?;
-    let mmd = format::parse(&bytes).map_err(|err| format!("Could not load {}: {err}", path.display()))?;
+    let bytes = std::fs::read(path).map_err(|err| tr!("Could not read {file}: {err}", file = path.display(), err))?;
+    let mmd = format::parse(&bytes).map_err(|err| tr!("Could not load {file}: {err}", file = path.display(), err))?;
     let folder = path.parent().unwrap_or(Path::new("."));
     let fallback_title = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-    to_model(&mmd, folder, id, &fallback_title).map_err(|err| format!("Could not load {}: {err}", path.display()))
+    to_model(&mmd, folder, id, &fallback_title).map_err(|err| tr!("Could not load {file}: {err}", file = path.display(), err))
 }
 
 /// Loads an MMD model that stands still in the scene, such as a stage or a podium: it needs no
 /// humanoid bones.
 pub fn load_prop(path: &Path, id: &str) -> Result<Model, String> {
     let size = std::fs::metadata(path)
-        .map_err(|err| format!("Could not read {}: {err}", path.display()))?
+        .map_err(|err| tr!("Could not read {file}: {err}", file = path.display(), err))?
         .len();
     if size > MAX_FILE_SIZE {
-        return Err(format!("{} is too large to load", path.display()));
+        return Err(tr!("{file} is too large to load", file = path.display()));
     }
-    let bytes = std::fs::read(path).map_err(|err| format!("Could not read {}: {err}", path.display()))?;
-    let failed = |err: String| format!("Could not load {}: {err}", path.display());
+    let bytes = std::fs::read(path).map_err(|err| tr!("Could not read {file}: {err}", file = path.display(), err))?;
+    let failed = |err: String| tr!("Could not load {file}: {err}", file = path.display(), err);
     let mmd = format::parse(&bytes).map_err(failed)?;
     let folder = path.parent().unwrap_or(Path::new("."));
     let fallback_title = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
@@ -191,7 +194,7 @@ fn build(mmd: &MmdModel, folder: &Path, id: &str, fallback_title: &str, dancer: 
     let names = Names::new(mmd);
     let bone_count = mmd.bones.len();
     if bone_count == 0 {
-        return Err(String::from("The model has no bones"));
+        return Err(tr!("The model has no bones").to_owned());
     }
 
     // Nodes, one per bone, at rest without rotation.
@@ -215,7 +218,7 @@ fn build(mmd: &MmdModel, folder: &Path, id: &str, fallback_title: &str, dancer: 
             hips
         }
         (Some(upper), None) => parents[upper].unwrap_or(upper),
-        (None, _) => return Err(String::from("The model has no upper body bone (上半身), so it cannot dance")),
+        (None, _) => return Err(tr!("The model has no upper body bone (上半身), so it cannot dance").to_owned()),
     };
 
     let mut nodes: Vec<Node> = (0..positions.len())
@@ -245,7 +248,10 @@ fn build(mmd: &MmdModel, folder: &Path, id: &str, fallback_title: &str, dancer: 
         }
         let missing = humanoid.missing_required();
         if !missing.is_empty() {
-            return Err(format!("The model lacks MMD's standard bones for {missing:?}, so it cannot dance"));
+            return Err(tr!(
+                "The model lacks MMD's standard bones for {bones}, so it cannot dance",
+                bones = format!("{missing:?}")
+            ));
         }
     }
 
@@ -288,7 +294,7 @@ fn build(mmd: &MmdModel, folder: &Path, id: &str, fallback_title: &str, dancer: 
         id: id.to_owned(),
         meta: Meta {
             title,
-            license: Some(String::from("MMD model: see the terms in its readme")),
+            license: Some(TERMS.to_owned()),
             ..Meta::default()
         },
         nodes,
@@ -310,9 +316,9 @@ fn build(mmd: &MmdModel, folder: &Path, id: &str, fallback_title: &str, dancer: 
         bounds: (Vec3::ZERO, Vec3::ZERO),
         warning: None,
     };
-    model.bounds = model.rest_bounds().ok_or("The model has no visible meshes")?;
+    model.bounds = model.rest_bounds().ok_or_else(|| tr!("The model has no visible meshes"))?;
     if !warnings.is_empty() {
-        model.warning = Some(format!("This model loaded, but {}.", warnings.join("; ")));
+        model.warning = Some(tr!("This model loaded, but {problems}.", problems = warnings.join("; ")));
     }
     Ok(model)
 }
@@ -382,7 +388,7 @@ fn mesh(mmd: &MmdModel, warnings: &mut Vec<String>) -> (VertexSet, Vec<Primitive
         }
     }
     if dropped {
-        warnings.push(String::from("some of its triangles point at vertices it does not have"));
+        warnings.push(tr!("some of its triangles point at vertices it does not have").to_owned());
     }
     (set, primitives, used)
 }
@@ -441,7 +447,7 @@ fn read_textures(mmd: &MmdModel, folder: &Path, used: &[bool], warnings: &mut Ve
     }
     if !failed.is_empty() {
         failed.sort();
-        warnings.push(format!("these textures could not be read: {}", failed.join(", ")));
+        warnings.push(tr!("these textures could not be read: {files}", files = failed.join(", ")));
     }
     images
 }

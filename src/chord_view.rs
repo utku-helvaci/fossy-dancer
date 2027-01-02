@@ -6,12 +6,14 @@ use crate::chords::{self, ChordColors, Ring};
 use crate::harmony::{Chord, Key, Reading, LOWEST_NOTE, NOTES};
 use crate::shared::{Column, Spectrum, COLUMN_SECONDS, SPECTRUM_COLUMNS};
 use crate::lights::{ChordLight, LAMPS};
+use crate::wheel_camera::{Disc, WheelCamera};
 use nih_plug_egui::egui::{
-    pos2, vec2, Align2, Color32, ColorImage, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureHandle,
-    TextureOptions, Vec2,
+    pos2, vec2, Align2, Color32, ColorImage, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Vec2,
 };
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Chords remembered for the wheels and the spotlights.
@@ -107,46 +109,80 @@ fn tint(background: Color32, rgb: [u8; 3], amount: f32) -> [u8; 3] {
     })
 }
 
-/// The point `radius` from `center`, `angle` radians clockwise from straight up.
-fn polar(center: Pos2, radius: f32, angle: f32) -> Pos2 {
-    center + vec2(angle.sin(), -angle.cos()) * radius
+/// The point `radius` from a wheel's middle, `angle` radians clockwise from straight up.
+fn polar(radius: f32, angle: f32) -> Vec2 {
+    vec2(angle.sin(), -angle.cos()) * radius
 }
 
-/// Adds a slice of a ring, between `inner` and `outer` and the angles `from` and `to`.
-fn add_ring_slice(mesh: &mut Mesh, center: Pos2, inner: f32, outer: f32, from: f32, to: f32, fill: Color32) {
+/// A slice of a wheel's ring: between two radii and two angles.
+#[derive(Clone, Copy)]
+struct Slice {
+    inner: f32,
+    outer: f32,
+    from: f32,
+    to: f32,
+}
+
+impl Slice {
+    /// Into how many straight pieces its curves are cut.
     const STEPS: u32 = 8;
-    let base = mesh.vertices.len() as u32;
-    for step in 0..=STEPS {
-        let angle = from + (to - from) * step as f32 / STEPS as f32;
-        mesh.colored_vertex(polar(center, outer, angle), fill);
-        mesh.colored_vertex(polar(center, inner, angle), fill);
+
+    fn arc(self, radius: f32) -> impl DoubleEndedIterator<Item = Vec2> {
+        (0..=Self::STEPS).map(move |step| polar(radius, self.from + (self.to - self.from) * step as f32 / Self::STEPS as f32))
     }
-    for step in 0..STEPS {
-        let at = base + 2 * step;
-        mesh.add_triangle(at, at + 1, at + 2);
-        mesh.add_triangle(at + 1, at + 3, at + 2);
+
+    fn fill(self, mesh: &mut Mesh, wheel: &Disc, fill: Color32) {
+        let base = mesh.vertices.len() as u32;
+        for (outer, inner) in self.arc(self.outer).zip(self.arc(self.inner)) {
+            mesh.colored_vertex(wheel.at(outer), fill);
+            mesh.colored_vertex(wheel.at(inner), fill);
+        }
+        for step in 0..Self::STEPS {
+            let at = base + 2 * step;
+            mesh.add_triangle(at, at + 1, at + 2);
+            mesh.add_triangle(at + 1, at + 3, at + 2);
+        }
+    }
+
+    fn outline(self, wheel: &Disc) -> Vec<Pos2> {
+        self.arc(self.outer).chain(self.arc(self.inner).rev()).map(|point| wheel.at(point)).collect()
     }
 }
 
-/// The outline of a ring slice.
-fn ring_slice_outline(center: Pos2, inner: f32, outer: f32, from: f32, to: f32) -> Vec<Pos2> {
-    const STEPS: usize = 8;
-    let arc = |radius: f32| (0..=STEPS).map(move |step| polar(center, radius, from + (to - from) * step as f32 / STEPS as f32));
-    let mut points: Vec<Pos2> = arc(outer).collect();
-    points.extend(arc(inner).collect::<Vec<_>>().into_iter().rev());
-    points
+/// Writes on a wheel, centered at `at` from its middle.
+fn write(painter: &Painter, wheel: &Disc, at: Vec2, label: String, size: f32, ink: Color32) {
+    let galley = painter.layout_no_wrap(label, FontId::proportional(size), ink);
+    let corner = at - galley.size() / 2.0;
+    let place = wheel.at(corner);
+    if wheel.faces_camera() {
+        painter.galley(place, galley, ink);
+        return;
+    }
+    // Turned away with the wheel: every corner of every letter goes where the wheel has it.
+    let mut galley = Arc::unwrap_or_clone(galley);
+    galley.mesh_bounds = Rect::NOTHING;
+    for row in &mut galley.rows {
+        let mut bounds = Rect::NOTHING;
+        for vertex in &mut row.visuals.mesh.vertices {
+            vertex.pos = (wheel.at(corner + vertex.pos.to_vec2()) - place).to_pos2();
+            bounds.extend_with(vertex.pos);
+        }
+        row.visuals.mesh_bounds = bounds;
+        galley.mesh_bounds = galley.mesh_bounds.union(bounds);
+    }
+    painter.galley(place, Arc::new(galley), ink);
 }
 
 /// The rings' inner and outer radii, as fractions of the wheel's.
 const RINGS: [(f32, f32); 3] = [(0.70, 1.0), (0.47, 0.70), (0.30, 0.47)];
 
-/// Draws a chord wheel at `center`: the circle of fifths with its major, minor and diminished
-/// rings in the chords' colors, the key's own chords framed and numbered, and the chord `heard`
-/// lit and named in the middle. `opacity` fades all of it.
+/// Draws a chord wheel as the camera sees it: the circle of fifths with its major, minor and
+/// diminished rings in the chords' colors, the key's own chords framed and numbered, and the
+/// chord `heard` lit and named in the middle. `opacity` fades all of it.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_wheel(
+fn draw_wheel(
     painter: &Painter,
-    center: Pos2,
+    wheel: &Disc,
     radius: f32,
     heard: Option<&Heard>,
     colors: &ChordColors,
@@ -160,7 +196,8 @@ pub fn draw_wheel(
     let key = heard.and_then(|heard| heard.key);
     let rgb = |color: Color32| [color.r(), color.g(), color.b()];
 
-    painter.circle_filled(center, radius + 2.0, with_opacity(rgb(background), 0.92 * opacity));
+    let edge = (0..96).map(|step| wheel.at(polar(radius + 2.0, step as f32 / 96.0 * TAU))).collect();
+    painter.add(Shape::convex_polygon(edge, with_opacity(rgb(background), 0.92 * opacity), Stroke::NONE));
     let mut mesh = Mesh::default();
     let mut outlines = Vec::new();
     let mut labels = Vec::new();
@@ -169,7 +206,12 @@ pub fn draw_wheel(
         let (inner, outer) = (radius * inner + 1.0, radius * outer - 1.0);
         for place in 0..12 {
             let middle = place as f32 * slice;
-            let (from, to) = (middle - slice / 2.0 + gap, middle + slice / 2.0 - gap);
+            let cell_slice = Slice {
+                inner,
+                outer,
+                from: middle - slice / 2.0 + gap,
+                to: middle + slice / 2.0 - gap,
+            };
             let numeral = key.and_then(|key| chords::roman(key, ring, place));
             let is_lit = lit == Some((ring, place));
             let cell = colors.cell(ring, place);
@@ -179,14 +221,14 @@ pub fn draw_wheel(
                 let amount = if numeral.is_some() { 0.42 } else { 0.18 };
                 with_opacity(tint(background, cell, amount), opacity)
             };
-            add_ring_slice(&mut mesh, center, inner, outer, from, to, fill);
+            cell_slice.fill(&mut mesh, wheel, fill);
             if is_lit || numeral.is_some() {
                 let stroke = if is_lit {
                     Stroke::new(2.0, text.gamma_multiply(opacity))
                 } else {
                     Stroke::new(1.0, text.gamma_multiply(0.45 * opacity))
                 };
-                outlines.push(Shape::closed_line(ring_slice_outline(center, inner, outer, from, to), stroke));
+                outlines.push(Shape::closed_line(cell_slice.outline(wheel), stroke));
             }
 
             let size = match ring {
@@ -194,7 +236,7 @@ pub fn draw_wheel(
                 Ring::Minor => (radius * 0.085).clamp(6.0, 14.0),
                 Ring::Diminished => (radius * 0.065).clamp(5.0, 11.0),
             };
-            let at = polar(center, (inner + outer) / 2.0, middle);
+            let at = polar((inner + outer) / 2.0, middle);
             let ink = if is_lit {
                 background.gamma_multiply(opacity)
             } else {
@@ -214,7 +256,7 @@ pub fn draw_wheel(
     painter.add(Shape::mesh(mesh));
     painter.extend(outlines);
     for (at, label, size, ink) in labels {
-        painter.text(at, Align2::CENTER_CENTER, label, FontId::proportional(size), ink);
+        write(painter, wheel, at, label, size, ink);
     }
 
     // The middle: the chord's name, its numeral, and the key.
@@ -222,32 +264,21 @@ pub fn draw_wheel(
         return;
     };
     let name_size = (radius * 0.16).clamp(9.0, 26.0);
-    let chord_color = colors.light(heard.chord);
-    painter.text(
-        center - vec2(0.0, name_size * 0.25),
-        Align2::CENTER_CENTER,
-        heard.chord.name(heard.key),
-        FontId::proportional(name_size),
-        with_opacity(chord_color, opacity),
-    );
-    if let Some(key) = heard.key {
-        if radius > 50.0 {
-            painter.text(
-                center + vec2(0.0, name_size * 0.75),
-                Align2::CENTER_CENTER,
-                format!("{} · {}", key.roman(heard.chord), key.name()),
-                FontId::proportional(name_size * 0.45),
-                text.gamma_multiply(0.8 * opacity),
-            );
-        }
+    let chord_color = with_opacity(colors.light(heard.chord), opacity);
+    write(painter, wheel, vec2(0.0, -name_size * 0.25), heard.chord.name(heard.key), name_size, chord_color);
+    if let Some(key) = heard.key.filter(|_| radius > 50.0) {
+        let line = format!("{} · {}", key.roman(heard.chord), key.name());
+        write(painter, wheel, vec2(0.0, name_size * 0.75), line, name_size * 0.45, text.gamma_multiply(0.8 * opacity));
     }
 }
 
-/// Draws the wheels of the chords heard over `rect`: the newest in front, at the upper left, and
-/// the ones before it stacked below and to the right, fading until they leave the stage.
+/// Draws the wheels of the chords heard over `rect` as `camera` sees them: the newest in front,
+/// and the ones before it behind, fading with every step back.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_wheel_stack(
     painter: &Painter,
     rect: Rect,
+    camera: &WheelCamera,
     history: &ChordHistory,
     colors: &ChordColors,
     now: Instant,
@@ -255,11 +286,10 @@ pub fn draw_wheel_stack(
     background: Color32,
 ) {
     let painter = painter.with_clip_rect(rect);
-    let radius = (rect.width().min(rect.height()) * 0.22).clamp(36.0, 150.0);
-    let origin = rect.left_top() + Vec2::splat(radius + 8.0);
-    let step = vec2(radius * 0.5, radius * 0.38);
+    let radius = WheelCamera::radius(rect);
+    let (newest, step) = (camera.newest(rect), camera.step() * radius);
     if history.heard.is_empty() {
-        draw_wheel(&painter, origin, radius, None, colors, 0.35, text, background);
+        draw_wheel(&painter, &camera.wheel(newest), radius, None, colors, 0.35, text, background);
         return;
     }
     let arrival = history.arrival(now);
@@ -267,11 +297,11 @@ pub fn draw_wheel_stack(
         // The newest fades in; the others move one place back.
         let (place, mut opacity) = if index == 0 { (0.0, arrival) } else { (index as f32 - 1.0 + arrival, 1.0) };
         opacity *= FADE_PER_WHEEL.powf(place);
-        let center = origin + step * place;
-        if opacity < 0.03 || center.x - radius > rect.right() || center.y - radius > rect.bottom() {
+        let center = newest + step * place;
+        if opacity < 0.03 || !rect.expand(radius + 2.0).contains(center) {
             continue;
         }
-        draw_wheel(&painter, center, radius, Some(heard), colors, opacity, text, background);
+        draw_wheel(&painter, &camera.wheel(center), radius, Some(heard), colors, opacity, text, background);
     }
 }
 
@@ -371,7 +401,7 @@ impl SpectrogramView {
                 }
                 let frame = Rect::from_min_max(pos2(left, rect.top() + 1.0), pos2(right, plot.bottom()));
                 painter.rect_filled(frame, 2.0, with_opacity(color, 0.08));
-                painter.rect_stroke(frame, 2.0, Stroke::new(1.5, with_opacity(color, 0.9)), egui_inside());
+                painter.rect_stroke(frame, 2.0, Stroke::new(1.5, with_opacity(color, 0.9)), StrokeKind::Inside);
                 let name = painter.layout_no_wrap(chord.name(key), FontId::proportional(label_size), with_opacity(color, 1.0));
                 if name.size().x + 4.0 < right - left {
                     painter.galley(pos2(left + 2.0, rect.top() + 2.0), name, Color32::WHITE);
@@ -393,7 +423,6 @@ impl SpectrogramView {
     }
 }
 
-/// Strokes go inside the rectangle.
 /// The runs of columns with the same chord: where each starts, where it ends (exclusive) and its
 /// chord. A brief run belongs to the chord after it, as in [`ChordHistory`].
 fn runs(columns: &[Column]) -> Vec<(usize, usize, Option<Chord>)> {
@@ -417,10 +446,6 @@ fn runs(columns: &[Column]) -> Vec<(usize, usize, Option<Chord>)> {
         }
     }
     runs
-}
-
-fn egui_inside() -> nih_plug_egui::egui::StrokeKind {
-    nih_plug_egui::egui::StrokeKind::Inside
 }
 
 #[cfg(test)]
@@ -510,58 +535,52 @@ mod tests {
 }
 
 /// Draws the chord views without a window, with a made-up progression, to
-/// `target/chord-views.png`: `cargo test --release --lib chord_view_snapshot -- --ignored`.
+/// `target/chord-views.png`, and the wheels through several cameras to
+/// `target/wheel-cameras.png`: `cargo test --release --lib chord_view_snapshot -- --ignored`.
 #[cfg(all(test, not(target_os = "macos")))]
 mod snapshot {
     use super::*;
     use crate::harmony::Quality;
-    use crate::vrm::snapshot::Headless;
-    use egui_glow::glow::{self, HasContext};
+    use crate::screen::Screen;
     use nih_plug_egui::egui;
-    use std::path::Path;
-    use std::sync::Arc;
     use std::time::Duration;
+
+    const TEXT: Color32 = Color32::from_rgb(236, 236, 242);
+    const PANEL: Color32 = Color32::from_rgb(24, 24, 30);
+
+    /// C, G7, Am, F, Dm, Em, B°, C, G: a chord every two seconds, the last just come in.
+    const KEY: Option<Key> = Some(Key { tonic: 0, minor: false });
+    const PROGRESSION: [(u8, Quality); 9] = [
+        (0, Quality::Major),
+        (7, Quality::Dominant7),
+        (9, Quality::Minor),
+        (5, Quality::Major),
+        (2, Quality::Minor),
+        (4, Quality::Minor),
+        (11, Quality::Diminished),
+        (0, Quality::Major),
+        (7, Quality::Major),
+    ];
+
+    fn history(now: Instant) -> ChordHistory {
+        let mut history = ChordHistory::default();
+        for (index, &(root, quality)) in PROGRESSION.iter().enumerate() {
+            let ago = Duration::from_millis(2000 * (PROGRESSION.len() - 1 - index) as u64 + 150);
+            let chord = Some(Chord { root, quality });
+            history.update(Reading { key: KEY, chord, source: None }, now - ago);
+        }
+        history
+    }
 
     #[test]
     #[ignore]
     fn chord_view_snapshot() {
-        let headless = Headless::new();
-        let gl = Arc::new(headless.gl());
-        let (width, height) = (900u32, 640u32);
-        unsafe {
-            let framebuffer = gl.create_framebuffer().unwrap();
-            let color = gl.create_renderbuffer().unwrap();
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
-            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, width as i32, height as i32);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
-            gl.viewport(0, 0, width as i32, height as i32);
-        }
-        let mut painter = egui_glow::Painter::new(gl.clone(), "", None, false).unwrap();
-
-        // C, G7, Am, F, Dm, Em, B°, C, G: a chord every two seconds, the last just come in.
-        let key = Some(Key { tonic: 0, minor: false });
-        let progression = [
-            (0, Quality::Major),
-            (7, Quality::Dominant7),
-            (9, Quality::Minor),
-            (5, Quality::Major),
-            (2, Quality::Minor),
-            (4, Quality::Minor),
-            (11, Quality::Diminished),
-            (0, Quality::Major),
-            (7, Quality::Major),
-        ];
         let now = Instant::now() + Duration::from_secs(60);
-        let mut history = ChordHistory::default();
-        for (index, &(root, quality)) in progression.iter().enumerate() {
-            let ago = Duration::from_millis(2000 * (progression.len() - 1 - index) as u64 + 150);
-            history.update(Reading { key, chord: Some(Chord { root, quality }), source: None }, now - ago);
-        }
+        let history = history(now);
         // The spectrum: each chord's notes in two octaves, louder at the root, over a little noise.
         let spectrum = Spectrum::default();
         for column in 0..SPECTRUM_COLUMNS {
-            let (root, quality) = progression[column * progression.len() / SPECTRUM_COLUMNS];
+            let (root, quality) = PROGRESSION[column * PROGRESSION.len() / SPECTRUM_COLUMNS];
             let chord = Chord { root, quality };
             let tones: Vec<usize> = chord.tones().collect();
             let mut levels = [0.0f32; NOTES];
@@ -575,13 +594,13 @@ mod snapshot {
                 };
             }
             let notes = tones.iter().fold(0u64, |bits, &tone| bits | 1 << (24 + (tone + 12 - usize::from(root)) % 12 + usize::from(root)));
-            spectrum.push(&levels, if column % 40 < 25 { notes } else { 0 }, Reading { key, chord: Some(chord), source: None });
+            spectrum.push(&levels, if column % 40 < 25 { notes } else { 0 }, Reading { key: KEY, chord: Some(chord), source: None });
         }
         let colors = ChordColors::default();
         let mut view = SpectrogramView::default();
 
-        let ctx = egui::Context::default();
-        let mut draw = |ctx: &egui::Context| {
+        let mut screen = Screen::painted(vec2(900.0, 640.0), 1.0);
+        screen.frame(vec![], |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 let painter = ui.painter();
                 let full = ui.max_rect();
@@ -592,40 +611,35 @@ mod snapshot {
                 let body = Rect::from_center_size(pos2(stage.center().x + 170.0, stage.center().y + 10.0), vec2(110.0, 330.0));
                 let rig = crate::lights::StageLights::default().update(&history.lights(&colors, now), 0.6, true, None, 0.5, 0.0);
                 rig.draw_beams(painter, body, stage, true);
-                draw_wheel_stack(painter, stage, &history, &colors, now, Color32::from_rgb(236, 236, 242), Color32::from_rgb(24, 24, 30));
+                draw_wheel_stack(painter, stage, &WheelCamera::default(), &history, &colors, now, TEXT, PANEL);
                 painter.rect_filled(body, 40.0, Color32::from_gray(190));
             });
-        };
-        let input = || egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width as f32, height as f32))),
-            ..Default::default()
-        };
-        // Twice, so that the fonts are in place; the textures come with the first.
-        let first = ctx.run(input(), &mut draw);
-        painter.paint_and_update_textures([width, height], first.pixels_per_point, &[], &first.textures_delta);
-        let output = ctx.run(input(), &mut draw);
-        let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        });
+        screen.save("chord-views");
 
-        unsafe {
-            gl.clear_color(0.0, 0.0, 0.0, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
-        }
-        painter.paint_and_update_textures([width, height], output.pixels_per_point, &primitives, &output.textures_delta);
-
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
-        unsafe {
-            gl.read_pixels(0, 0, width as i32, height as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
-        }
-        let mut image = image::RgbaImage::new(width, height);
-        for (y, row) in pixels.chunks_exact((width * 4) as usize).enumerate() {
-            for (x, pixel) in row.chunks_exact(4).enumerate() {
-                image.put_pixel(x as u32, height - 1 - y as u32, image::Rgba([pixel[0], pixel[1], pixel[2], 255]));
-            }
-        }
-        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/chord-views.png");
-        image.save(&out).unwrap();
-        eprintln!("wrote {}", out.display());
-        painter.destroy();
-        drop(headless);
+        // The same chords through other cameras: as they start, moved, seen from the side, almost
+        // straight on, and tilted one way and another.
+        let usual = WheelCamera::default();
+        let middle = [0.28, 0.2];
+        let cameras = [
+            usual,
+            WheelCamera { place: middle, view: [0.25, -0.2], ..usual },
+            WheelCamera { place: [0.0, 0.2], view: [1.0, 0.0], ..usual },
+            WheelCamera { place: middle, view: [-0.06, 0.05], ..usual },
+            WheelCamera { place: [0.0, 0.1], view: [0.35, 0.05], tilt: [1.0, 0.0] },
+            WheelCamera { place: [0.1, 0.0], view: [0.1, 0.5], tilt: [-0.5, 1.0] },
+        ];
+        let mut screen = Screen::painted(vec2(1260.0, 840.0), 1.0);
+        screen.frame(vec![], |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                for (index, camera) in cameras.iter().enumerate() {
+                    let corner = pos2((index % 3) as f32 * 420.0, (index / 3) as f32 * 420.0);
+                    let stage = Rect::from_min_size(corner, vec2(416.0, 416.0));
+                    ui.painter().rect_filled(stage, 0.0, Color32::from_rgb(30, 30, 40));
+                    draw_wheel_stack(ui.painter(), stage, camera, &history, &colors, now, TEXT, PANEL);
+                }
+            });
+        });
+        screen.save("wheel-cameras");
     }
 }

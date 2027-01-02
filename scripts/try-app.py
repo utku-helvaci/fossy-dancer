@@ -281,7 +281,9 @@ def main():
         # From an earlier trial, they would be in the way.
         close_messages()
     log = open(os.path.join(options.pictures, "app.log"), "w")
-    app = subprocess.Popen([os.path.abspath(options.app), "--backend", "dummy", "--desktop"], env=environment, stdout=log, stderr=subprocess.STDOUT)
+    # Without sound: on a Mac, the system would first ask about the microphone.
+    silent = ["--backend", "dummy"] if MAC else []
+    app = subprocess.Popen([os.path.abspath(options.app), *silent, "--desktop"], env=environment, stdout=log, stderr=subprocess.STDOUT)
     running = lambda: "it runs" if app.poll() is None else f"it quit with {app.returncode & 0xFFFFFFFF:#x}"
     try:
         if options.expect_failure:

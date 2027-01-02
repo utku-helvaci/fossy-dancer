@@ -4,6 +4,7 @@
 //! File names marked as UTF-8 are read as such; others are ASCII, or Shift-JIS when that is what
 //! they decode as (archives of MMD models usually come from Japanese systems), or else CP437.
 
+use crate::language::tr;
 use std::path::{Path, PathBuf};
 
 const END_OF_DIRECTORY: u32 = 0x0605_4b50;
@@ -30,14 +31,14 @@ fn u16_at(bytes: &[u8], at: usize) -> Result<u16, String> {
     bytes
         .get(at..at + 2)
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .ok_or_else(|| String::from("The archive is truncated"))
+        .ok_or_else(|| tr!("The archive is truncated").to_owned())
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> Result<u32, String> {
     bytes
         .get(at..at + 4)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .ok_or_else(|| String::from("The archive is truncated"))
+        .ok_or_else(|| tr!("The archive is truncated").to_owned())
 }
 
 /// The files in a ZIP archive (folders left out).
@@ -47,14 +48,14 @@ pub fn read_zip(bytes: &[u8]) -> Result<Vec<Entry>, String> {
     let end = (search_from..bytes.len().saturating_sub(21))
         .rev()
         .find(|&at| u32_at(bytes, at) == Ok(END_OF_DIRECTORY))
-        .ok_or("This is not a ZIP archive, or it is broken")?;
+        .ok_or_else(|| tr!("This is not a ZIP archive, or it is broken"))?;
     let count = usize::from(u16_at(bytes, end + 10)?);
     let directory = u32_at(bytes, end + 16)?;
     if count == 0xFFFF || directory == 0xFFFF_FFFF {
-        return Err(String::from("ZIP64 archives are not supported"));
+        return Err(tr!("ZIP64 archives are not supported").to_owned());
     }
     if count > MAX_ENTRIES {
-        return Err(String::from("The archive has too many files"));
+        return Err(tr!("The archive has too many files").to_owned());
     }
 
     let mut entries = Vec::new();
@@ -62,7 +63,7 @@ pub fn read_zip(bytes: &[u8]) -> Result<Vec<Entry>, String> {
     let mut at = directory as usize;
     for _ in 0..count {
         if u32_at(bytes, at)? != DIRECTORY_ENTRY {
-            return Err(String::from("The archive's directory is broken"));
+            return Err(tr!("The archive's directory is broken").to_owned());
         }
         let flags = u16_at(bytes, at + 8)?;
         let method = u16_at(bytes, at + 10)?;
@@ -73,7 +74,7 @@ pub fn read_zip(bytes: &[u8]) -> Result<Vec<Entry>, String> {
         let extra_length = usize::from(u16_at(bytes, at + 30)?);
         let comment_length = usize::from(u16_at(bytes, at + 32)?);
         let local = u32_at(bytes, at + 42)? as usize;
-        let raw_name = bytes.get(at + 46..at + 46 + name_length).ok_or("The archive is truncated")?;
+        let raw_name = bytes.get(at + 46..at + 46 + name_length).ok_or_else(|| tr!("The archive is truncated"))?;
         at += 46 + name_length + extra_length + comment_length;
 
         let name = decode_name(raw_name, flags & 0x800 != 0);
@@ -81,29 +82,29 @@ pub fn read_zip(bytes: &[u8]) -> Result<Vec<Entry>, String> {
             continue;
         }
         if flags & 1 != 0 {
-            return Err(format!("{name} in the archive is encrypted"));
+            return Err(tr!("{name} in the archive is encrypted", name));
         }
         total += size;
         if total > MAX_TOTAL_SIZE {
-            return Err(String::from("The archive unpacks to more than 1 GiB"));
+            return Err(tr!("The archive unpacks to more than 1 GiB").to_owned());
         }
 
         if u32_at(bytes, local)? != LOCAL_HEADER {
-            return Err(format!("{name} in the archive is broken"));
+            return Err(tr!("{name} in the archive is broken", name));
         }
         let start = local + 30 + usize::from(u16_at(bytes, local + 26)?) + usize::from(u16_at(bytes, local + 28)?);
         let packed = start
             .checked_add(compressed)
             .and_then(|end| bytes.get(start..end))
-            .ok_or_else(|| format!("{name} in the archive is truncated"))?;
+            .ok_or_else(|| tr!("{name} in the archive is truncated", name))?;
         let data = match method {
             0 => packed.to_vec(),
             8 => miniz_oxide::inflate::decompress_to_vec_with_limit(packed, size as usize)
-                .map_err(|_| format!("{name} in the archive is broken"))?,
-            other => return Err(format!("{name} in the archive is packed in a way not supported ({other})")),
+                .map_err(|_| tr!("{name} in the archive is broken", name))?,
+            other => return Err(tr!("{name} in the archive is packed in a way not supported ({method})", name, method = other)),
         };
         if data.len() as u64 != size || crc32(&data) != crc {
-            return Err(format!("{name} in the archive is damaged"));
+            return Err(tr!("{name} in the archive is damaged", name));
         }
         entries.push(Entry { name, data });
     }
@@ -152,9 +153,9 @@ pub fn extract_zip(bytes: &[u8], dir: &Path) -> Result<Vec<PathBuf>, String> {
         };
         let path = dir.join(relative);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("Could not create {}: {err}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|err| tr!("Could not create {file}: {err}", file = parent.display(), err))?;
         }
-        std::fs::write(&path, &entry.data).map_err(|err| format!("Could not write {}: {err}", path.display()))?;
+        std::fs::write(&path, &entry.data).map_err(|err| tr!("Could not write {file}: {err}", file = path.display(), err))?;
         written.push(path);
     }
     Ok(written)

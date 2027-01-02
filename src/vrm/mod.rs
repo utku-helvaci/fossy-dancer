@@ -12,7 +12,7 @@ pub mod dance;
 mod gltf;
 pub mod humanoid;
 pub mod material;
-mod mmd;
+pub(crate) mod mmd;
 mod mmd_format;
 mod obj;
 pub mod model;

@@ -35,7 +35,8 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
 - Shows the harmony: a chord wheel for each chord heard, stacked with the ones before, a
   spectrogram of the notes with each chord boxed in its color, and four spotlights in the colors
   of the last four chords, in the order they came. Their beams sweep with the beat and follow
-  the dancer's hands and feet. You choose the colors. See [Seeing the harmony](#seeing-the-harmony).
+  the dancer's hands and feet. You choose the colors, and turn the chord wheels any way you like
+  with the mouse. See [Seeing the harmony](#seeing-the-harmony).
 - Podiums: the dancer can stand on a podium, in the plugin window or on the desktop. One comes
   built in; add your own (glTF, VRM, OBJ or MMD models) or download one from a link. See
   [Podiums](#podiums).
@@ -47,8 +48,8 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
 - Audio in → audio out pass-through (stereo or mono), which can also be switched off.
 - Fruity Dance's controls: Speed, Sync changes (switch moves only at the end of a row),
   Mirror, Blend (crossfade between frames) and Reflect (floor reflection). Size is added on top.
-- Hold the mouse button down on the stage to play the dancer's "Held" row. Drag to move the
-  dancer, and double-click to put it back in the middle.
+- Hold the mouse button down on the dancer to play its "Held" row. Drag the dancer to move it,
+  and double-click it to put it back in the middle.
 - Chroma-key backgrounds (green, blue or magenta), and controls you can hide, for capturing the
   window in OBS.
 - 3D dancers: VRM avatars (VRM 0.x and 1.0) and MikuMikuDance models (PMX and PMD), with toon
@@ -61,6 +62,7 @@ Not affiliated with or endorsed by Image-Line. FL Studio and Fruity Dance are th
   [Desktop dancer](#desktop-dancer).
 - A short guide shows you around the first time the window opens, and the Windows installer
   walks you through installing.
+- Speaks English and Turkish. See [Language](#language).
 - Tells you when a new version is out. See [Update check](#update-check).
 
 ## Installing
@@ -75,7 +77,7 @@ in `~/.clap` and `~/.vst3` and the standalone app in `~/.local/bin/fossy-dancer`
 [Arch Linux package](#arch-linux-package).
 
 **Windows** (10 and 11, 64-bit): run `fossy-dancer-<version>-windows-x86_64-setup.exe` and follow
-its steps. It installs the VST3 plugin to `C:\Program Files\Common Files\VST3\`, the CLAP plugin
+its steps, in English or Turkish. It installs the VST3 plugin to `C:\Program Files\Common Files\VST3\`, the CLAP plugin
 to `C:\Program Files\Common Files\CLAP\` and the app to `C:\Program Files\Fossy Dancer\`, with
 Start menu shortcuts, and it adds an uninstaller to Windows' list of apps. Its last pages say how
 to find the plugin in your DAW and where dancers go, and it can start the app for you. Or, without
@@ -202,7 +204,10 @@ every move of every model in `assets/vrm/` and `assets/mmd/`, run
 motion instead, and with `FOSSY_SNAPSHOT_SPOTLIGHTS=1` lit by two colored spotlights. It renders
 without a window, so it needs a GPU driver with EGL. The same goes for
 `cargo test --release --lib chord_view_snapshot -- --ignored`, which draws the chord wheels, the
-spectrogram and the spotlights for a made-up progression to `target/chord-views.png`, and of
+spectrogram and the spotlights for a made-up progression to `target/chord-views.png` and the wheels
+seen from several sides to `target/wheel-cameras.png`, of
+`cargo test --release --lib window_snapshots -- --ignored`, which draws every page of the plugin
+window in every language to `target/window-*.png`, and of
 `cargo test --release --lib podium_snapshot -- --ignored`, which draws the dancer on the podium
 under the spotlights while Dm7, G7, C and Esus4 come in, as on the desktop and in the plugin
 window, to `target/podium-stage.png`. `FOSSY_SNAPSHOT_MODEL` picks the dancer (a model file, or
@@ -215,6 +220,9 @@ To measure how well it hears chords in audio, put songs whose chords you know in
 name, like `2.4 G7`), and run
 `CHORD_SONGS=folder cargo test --release --lib hears_the_chords_of_songs -- --ignored --nocapture`.
 
+The texts of the other languages are in tables like `src/language/turkish.rs`, next to the English
+ones they stand for. `cargo test` lists any text that lacks its translation.
+
 `scripts/try-app.py` uses the app the way a person would on a Windows or macOS desktop: it drags
 the desktop dancer, clicks through its menu and takes pictures. The workflow **Try** runs it on
 GitHub's machines, together with pluginval and clap-validator, also without OpenGL; start it by
@@ -226,7 +234,7 @@ To check an FBX motion against the BVH it was made from (by Blender, say), run
 ## Using it
 
 <p align="center">
-  <img src="docs/plugin-window.png" width="440" alt="The plugin window with its settings open and Follow harmony on, and the built-in dancer raising the roof">
+  <img src="docs/plugin-window.png" width="880" alt="The plugin window, on the left with the built-in dancer on a podium under spotlights in front of five chord wheels, and on the right with its settings open">
 </p>
 
 The first time the window opens, a short guide walks you through the steps below, with the
@@ -372,8 +380,9 @@ it, the moves stay as they are.
 - **Chord wheel**: the circle of fifths, with the major chords around the outside, their
   relative minor chords inside them and the diminished chords innermost. The chord that plays is
   lit in its color and named in the middle with its roman numeral, and the key's seven chords are
-  framed and numbered. Each new chord brings a wheel to the front, at the upper left of the stage,
-  and the wheels before it stack below and to the right, fading until they leave the stage.
+  framed and numbered. Each new chord brings a wheel to the front, and the wheels before it line
+  up behind it, fading away. They start at the upper left of the stage, stacking below and to the
+  right; the mouse moves and turns them (see below).
 - **Spectrogram**: a strip along the top of the stage with the notes from C3 to B6 over the last
   25 seconds, quiet ones dark and loud ones bright. Each chord is boxed and named in its color,
   with its notes marked across the box, and MIDI notes show as white marks.
@@ -387,6 +396,23 @@ it, the moves stay as they are.
   they pass. When the music stops they come together on the dancer. While they shine, the other
   stage lights dim; sprite sheets are lit with a glow in the colors of the beams near them. The
   desktop dancer has its own **Spotlights** switch.
+
+<p align="center">
+  <img src="docs/chord-wheels.png" width="880" alt="The chord wheels behind the built-in dancer, three times: at the upper left as they start, moved down and fanned out to the upper right, and turned away so they look narrower">
+</p>
+
+The chord wheels stand in a straight line, one behind the other, and you look at them through a
+camera without perspective (an orthographic one): the older wheels look as large as the newest and
+only peek out from behind it. In the plugin window, drag on the background beside the dancer:
+
+| Drag with | What it does |
+|---|---|
+| the left button | Moves the wheels across the stage. |
+| the right button | Turns the camera around the line of wheels: the older ones come out from behind the newest the way you drag, further apart the further you go, and back again. The wheels always turn along to face the camera. |
+| the middle button, or Shift and the right button | Turns the wheels away from the camera, until you see them almost edge on. |
+
+Double-click with a button to put back what it changes. A left drag that starts on the dancer
+moves the dancer instead. The project saves how you look at the wheels.
 
 **Chord colors** sets the color of each place on the wheel. A chord's relative minor shares its
 color a shade darker, and the diminished chord beside them darker still, so chords that belong
@@ -426,6 +452,17 @@ link you give and sends nothing beyond what every web request carries. A `.gltf`
 its data in other files needs its archive instead. Free podiums are rare: Sketchfab lists many,
 each under its own license, but its downloads need an account, so download those in your browser
 and unpack them into the podium folder.
+
+### Language
+
+Fossy Dancer speaks English and Turkish. It follows the system's language: on Linux the locale
+(`LANGUAGE`, `LC_ALL`, `LC_MESSAGES` or `LANG`), on Windows the display language and on macOS the
+preferred languages. If that is another language, or the system does not say, it speaks English.
+
+To pick one yourself, choose it next to 🌐 at the bottom of **Settings** or on the first page of
+the guide. The choice applies to every instance, the standalone app and the desktop dancer, and is
+kept in `language.json` next to the dancer folder. What your DAW shows of Fossy Dancer, such as
+the names of its parameters, stays English.
 
 ### Update check
 
@@ -559,6 +596,10 @@ in release archives.
 - **The standalone app hears nothing.** With JACK, its audio inputs are not connected
   automatically. Connect a player's output to them in a patchbay such as qpwgraph or Helvum, or
   start it with `--connect-jack-inputs`.
+- **The standalone app hears nothing on Windows.** There it only hears JACK so far: nih-plug's
+  support for Windows' own sound and MIDI devices stops at the first sound. Use the plugin in a
+  DAW to dance to music; without anything to hear, the app dances at the tempo given with
+  `--tempo`.
 - **The standalone app stops reacting to audio and MIDI on PipeWire.** nih-plug's JACK support
   stops when the buffer size changes, which PipeWire does when other apps start playing. Start the
   app with a fixed buffer size: `PIPEWIRE_QUANTUM=1024/48000 pw-jack fossy-dancer`.

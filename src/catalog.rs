@@ -2,6 +2,7 @@
 //! folders; and motion files, which 3D dancers dance as extra moves.
 
 use crate::builtin;
+use crate::language::{tr, translated};
 use crate::params::BUILTIN_DANCER;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -49,9 +50,9 @@ impl DancerEntry {
 
     pub fn label(&self) -> String {
         match self.kind() {
-            Kind::Builtin => builtin::NAME.to_owned(),
+            Kind::Builtin => translated(builtin::NAME).to_owned(),
             Kind::Sheet => self.id.replace('_', " "),
-            Kind::Model => format!("{} (3D)", model_stem(&self.id).replace('_', " ")),
+            Kind::Model => tr!("{name} (3D)", name = model_stem(&self.id).replace('_', " ")),
         }
     }
 }
@@ -388,7 +389,7 @@ pub fn display_path(path: &Path) -> String {
 
 /// Shows a folder in the system's file manager, creating it first if needed.
 pub fn open_folder(dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|err| format!("Could not create {}: {err}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|err| tr!("Could not create {file}: {err}", file = dir.display(), err))?;
 
     #[cfg(windows)]
     let opener = "explorer";
@@ -403,7 +404,7 @@ pub fn open_folder(dir: &Path) -> Result<(), String> {
             std::thread::spawn(move || child.wait());
             Ok(())
         }
-        Err(err) => Err(format!("Could not open {}: {err}", dir.display())),
+        Err(err) => Err(tr!("Could not open {file}: {err}", file = dir.display(), err)),
     }
 }
 

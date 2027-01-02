@@ -5,6 +5,7 @@
 //! host down with it.
 
 use crate::desktop::supervisor::standalone;
+use crate::language::tr;
 use nih_plug::prelude::*;
 use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -28,24 +29,27 @@ pub fn guard_window(open: impl FnOnce() -> Box<dyn Any + Send>) -> Box<dyn Any +
 /// What to tell the user when the window cannot be opened, going by the panic that stopped it.
 fn no_window(panic: &(dyn Any + Send)) -> String {
     let advice = if cfg!(target_os = "macos") {
-        "Virtual machines often have none."
+        tr!("Virtual machines often have none.")
     } else {
-        "Install the latest driver from the graphics card's maker (NVIDIA, AMD or Intel). Remote \
-         desktops and virtual machines often have no OpenGL."
+        tr!(
+            "Install the latest driver from the graphics card's maker (NVIDIA, AMD or Intel). Remote \
+             desktops and virtual machines often have no OpenGL."
+        )
     };
-    format!(
+    tr!(
         "Fossy Dancer could not open its window.\n\nIt draws with OpenGL 3.2, which this computer \
-         does not seem to offer. {advice}\n\n({})",
-        said(panic)
+         does not seem to offer. {advice}\n\n({panic})",
+        advice,
+        panic = said(panic)
     )
 }
 
 /// What to tell the user when the app stopped because of `panic`.
 pub fn no_start(panic: &(dyn Any + Send)) -> String {
-    format!(
-        "Fossy Dancer had to stop.\n\nPlease report this at \
-         https://github.com/utku-helvaci/fossy-dancer/issues\n\n({})",
-        said(panic)
+    tr!(
+        "Fossy Dancer had to stop.\n\nPlease report this at {address}\n\n({panic})",
+        address = "https://github.com/utku-helvaci/fossy-dancer/issues",
+        panic = said(panic)
     )
 }
 
@@ -55,7 +59,7 @@ fn said(panic: &(dyn Any + Send)) -> &str {
         .downcast_ref::<String>()
         .map(String::as_str)
         .or_else(|| panic.downcast_ref::<&str>().copied())
-        .unwrap_or("unknown error")
+        .unwrap_or(tr!("unknown error"))
 }
 
 /// Shows `text` in a message box of the system's own, without waiting for the answer: this may

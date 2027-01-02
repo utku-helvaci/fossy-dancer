@@ -6,14 +6,12 @@
 //! input, so a window that lets clicks through would never hear that the mouse came back. With
 //! an outline the X server, and through it the Wayland compositor, decides by itself.
 
+use crate::stage::SOLID_ALPHA;
 use egui_glow::glow::{self, HasContext};
 
 /// A rectangle in pixels from the top left: x, y, width and height.
 pub type Rectangle = [i32; 4];
 
-/// What is at least this opaque can be grabbed: the dancer and its podium, but not its
-/// reflection or the spotlights' beams.
-pub const SOLID_ALPHA: u8 = 110;
 /// The outline is measured in about this many rows at most.
 const ROWS: i32 = 110;
 
