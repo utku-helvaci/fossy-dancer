@@ -1,0 +1,40 @@
+name: DAW experiment
+on:
+  push:
+    branches: [try-wheels]
+permissions:
+  contents: read
+jobs:
+  macos:
+    name: REAPER on macOS
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          sed -i '' '/NSOpenGLPFAAccelerated as u32/d' vendor/baseview/src/gl/macos.rs
+          cargo xtask bundle fossy_dancer --release
+      - name: Install everything
+        run: |
+          python3 -m venv tools && tools/bin/pip install --quiet pillow pyobjc-framework-Quartz
+          curl -sSfLo reaper.dmg https://dlcf.reaper.fm/7.x/reaper786_universal.dmg
+          yes | hdiutil attach -nobrowse -mountpoint /tmp/reaper reaper.dmg > /dev/null
+          cp -R /tmp/reaper/REAPER.app /Applications/ && hdiutil detach /tmp/reaper
+          xattr -dr com.apple.quarantine /Applications/REAPER.app || true
+          mkdir -p ~/Library/Audio/Plug-Ins/{VST3,CLAP}
+          cp -R "target/bundled/Fossy Dancer.app" /Applications/
+          cp -R "target/bundled/Fossy Dancer.vst3" ~/Library/Audio/Plug-Ins/VST3/
+          cp -R "target/bundled/Fossy Dancer.clap" ~/Library/Audio/Plug-Ins/CLAP/
+          defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool false
+          killall WindowManager || true
+          defaults read -g AppleLanguages
+      - name: Use it in REAPER, in Turkish
+        run: |
+          defaults write -g AppleLanguages -array tr-TR en-US
+          tools/bin/python scripts/try-daw.py /Applications/REAPER.app/Contents/MacOS/REAPER pictures
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reaper-macos
+          path: pictures
