@@ -265,6 +265,8 @@ impl<'a> Window<'a> {
             window_inner,
             window_handler: RefCell::new(window_handler),
             keyboard_state: KeyboardState::new(),
+            gets_keys: Cell::new(true),
+            clicked: Cell::new(false),
             frame_timer: Cell::new(None),
             window_info: Cell::new(window_info),
             deferred_events: RefCell::default(),
@@ -358,6 +360,10 @@ pub(super) struct WindowState {
     pub(super) window_inner: WindowInner,
     window_handler: RefCell<Box<dyn WindowHandler>>,
     keyboard_state: KeyboardState,
+    /// Whether keys are for this window, see [`crate::want_keyboard`].
+    pub(super) gets_keys: Cell<bool>,
+    /// Whether a mouse button was used in the window since the last frame.
+    pub(super) clicked: Cell<bool>,
     frame_timer: Cell<Option<CFRunLoopTimer>>,
     /// The last known window info for this window.
     pub window_info: Cell<WindowInfo>,
@@ -410,6 +416,16 @@ impl WindowState {
         let mut window_handler = self.window_handler.borrow_mut();
         window_handler.on_frame(&mut window);
         self.send_deferred_events(window_handler.as_mut());
+        drop(window_handler);
+
+        let clicked = self.clicked.take();
+        if let Some(wanted) = crate::typing::take_wish() {
+            let started = wanted && !self.gets_keys.get();
+            self.gets_keys.set(wanted);
+            if started || (wanted && clicked) {
+                window.focus();
+            }
+        }
     }
 
     pub(super) fn keyboard_state(&self) -> &KeyboardState {

@@ -83,6 +83,7 @@ impl EventLoop {
             let next_frame = last_frame + self.frame_interval;
             if Instant::now() >= next_frame {
                 self.handler.on_frame(&mut crate::Window::new(Window { inner: &self.window }));
+                let _ = self.window.typing.update(&self.window.xcb_connection);
                 last_frame = Instant::max(next_frame, Instant::now() - self.frame_interval);
             }
 
@@ -227,6 +228,7 @@ impl EventLoop {
                     );
                 }
                 detail => {
+                    self.window.typing.click();
                     let button_id = mouse_id(detail);
                     self.handler.on_event(
                         &mut crate::Window::new(Window { inner: &self.window }),
@@ -255,9 +257,11 @@ impl EventLoop {
             // keys
             ////
             XEvent::KeyPress(event) => {
+                let key_event =
+                    convert_key_press_event(&event, self.window.typing.layout.borrow().as_ref());
                 self.handler.on_event(
                     &mut crate::Window::new(Window { inner: &self.window }),
-                    Event::Keyboard(convert_key_press_event(&event)),
+                    Event::Keyboard(key_event),
                 );
             }
 
@@ -266,6 +270,10 @@ impl EventLoop {
                     &mut crate::Window::new(Window { inner: &self.window }),
                     Event::Keyboard(convert_key_release_event(&event)),
                 );
+            }
+
+            XEvent::Unknown(event) => {
+                self.window.typing.extension_event(&event, &self.window.xcb_connection);
             }
 
             _ => {}

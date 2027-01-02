@@ -42,8 +42,8 @@ use winapi::um::winuser::{
     VK_NUMPAD8, VK_NUMPAD9, VK_OEM_ATTN, VK_OEM_CLEAR, VK_PAUSE, VK_PLAY, VK_PRINT, VK_PRIOR,
     VK_PROCESSKEY, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SCROLL,
     VK_SELECT, VK_SHIFT, VK_SLEEP, VK_SNAPSHOT, VK_SUBTRACT, VK_TAB, VK_UP, VK_VOLUME_DOWN,
-    VK_VOLUME_MUTE, VK_VOLUME_UP, VK_ZOOM, WM_CHAR, WM_INPUTLANGCHANGE, WM_KEYDOWN, WM_KEYUP,
-    WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    VK_VOLUME_MUTE, VK_VOLUME_UP, VK_ZOOM, WM_CHAR, WM_INPUTLANGCHANGE, WM_KEYDOWN, WM_KEYFIRST,
+    WM_KEYLAST, WM_KEYUP, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 const VK_ABNT_C2: INT = 0xc2;
@@ -85,6 +85,14 @@ const PRINTABLE_VKS: &[RangeInclusive<VkCode>] = &[
 
 /// Bits of lparam indicating scan code, including extended bit.
 const SCAN_MASK: LPARAM = 0x1ff_0000;
+
+/// Fossy Dancer: whether the key message after this one is from the right Alt key. That is how
+/// AltGr starts, which Windows reports as Ctrl and that key.
+unsafe fn is_before_right_alt(hwnd: HWND) -> bool {
+    let mut msg = mem::zeroed();
+    let avail = PeekMessageW(&mut msg, hwnd, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE);
+    avail != 0 && (msg.lParam & SCAN_MASK) >> 16 == 0x138
+}
 
 /// Determine whether there are more messages in the queue for this key event.
 ///
@@ -444,6 +452,10 @@ impl KeyboardState {
                 //println!("keydown wparam {:x} lparam {:x}", wparam, lparam);
                 let scan_code = ((lparam & SCAN_MASK) >> 16) as u32;
                 let vk = self.refine_vk(wparam as u8, scan_code);
+                // What is typed with AltGr is no shortcut with Ctrl.
+                if self.has_altgr && vk as INT == VK_LCONTROL && is_before_right_alt(hwnd) {
+                    return None;
+                }
                 if is_last_message(hwnd, msg, lparam) {
                     let modifiers = self.get_modifiers();
                     let code = scan_to_code(scan_code);
@@ -669,6 +681,9 @@ impl KeyboardState {
         }
         if let Some(s) = self.key_vals.get(&(vk, shift_state)) {
             Key::Character(s.clone())
+        } else if self.dead_keys.contains(&(vk, shift_state)) {
+            // Fossy Dancer: `map_vk` only knows the key without Shift and AltGr.
+            Key::Dead
         } else {
             let mapped = self.map_vk(vk);
             if mapped >= (1 << 31) {

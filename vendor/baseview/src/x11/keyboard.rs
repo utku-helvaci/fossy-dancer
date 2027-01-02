@@ -22,6 +22,7 @@ use x11rb::protocol::xproto::{KeyButMask, KeyPressEvent, KeyReleaseEvent};
 
 use keyboard_types::*;
 
+use super::layout::Layout;
 use crate::keyboard::code_to_location;
 
 /// Convert a hardware scan code to a key.
@@ -383,11 +384,16 @@ pub(super) fn key_mods(mods: KeyButMask) -> Modifiers {
     ret
 }
 
-pub(super) fn convert_key_press_event(key_press: &KeyPressEvent) -> KeyboardEvent {
+pub(super) fn convert_key_press_event(
+    key_press: &KeyPressEvent, layout: Option<&Layout>,
+) -> KeyboardEvent {
     let hw_keycode = key_press.detail;
     let code = hardware_keycode_to_code(hw_keycode.into());
     let modifiers = key_mods(key_press.state);
-    let key = code_to_key(code, modifiers);
+    let mut key = code_to_key(code, modifiers);
+    if let Some(layout) = layout {
+        key = layout.translate(key, hw_keycode, key_press.state);
+    }
     let location = code_to_location(code);
     let state = KeyState::Down;
 

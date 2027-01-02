@@ -19,6 +19,8 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683", features = ["assert_process_allocs", "standalone"] }
 nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
+# Opens the plugin's window. `[patch]` below makes nih-plug use this copy too; see its README.
+baseview = { path = "vendor/baseview" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tga", "dds"] }
 # Shift-JIS text in MMD models and motions.
 encoding_rs = "0.8"
@@ -68,6 +70,5 @@ inherits = "release"
 debug = true
 strip = "none"
 
-# nih-plug's version with later fixes; see its README.
 [patch."https://github.com/RustAudio/baseview.git"]
 baseview = { path = "vendor/baseview" }

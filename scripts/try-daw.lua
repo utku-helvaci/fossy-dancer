@@ -43,7 +43,7 @@ local function watch()
     reaper.TrackFX_Show(track, fx, 3)
     log("window reopened")
   end
-  local state = reaper.GetPlayState()
+  local state = reaper.GetPlayState() .. ", " .. reaper.CountMediaItems(0) .. " items, " .. ({ reaper.CountProjectMarkers(0) })[1] .. " markers, " .. reaper.CountTracks(0) .. " tracks"
   if state ~= last then
     log("play state " .. state)
     last = state

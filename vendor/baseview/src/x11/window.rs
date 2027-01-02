@@ -19,6 +19,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::wrapper::ConnectionExt as _;
 
+use super::typing::{event_mask, Typing};
 use super::XcbConnection;
 use crate::{
     Event, MouseCursor, Size, WindowEvent, WindowHandler, WindowInfo, WindowOpenOptions,
@@ -107,6 +108,7 @@ pub(crate) struct WindowInner {
     pub(crate) window_info: WindowInfo,
     visual_id: Visualid,
     mouse_cursor: Cell<MouseCursor>,
+    pub(crate) typing: Typing,
 
     pub(crate) close_requested: Cell<bool>,
 }
@@ -220,17 +222,7 @@ impl<'a> Window<'a> {
             WindowClass::INPUT_OUTPUT,
             visual_info.visual_id,
             &CreateWindowAux::new()
-                .event_mask(
-                    EventMask::EXPOSURE
-                        | EventMask::POINTER_MOTION
-                        | EventMask::BUTTON_PRESS
-                        | EventMask::BUTTON_RELEASE
-                        | EventMask::KEY_PRESS
-                        | EventMask::KEY_RELEASE
-                        | EventMask::STRUCTURE_NOTIFY
-                        | EventMask::ENTER_WINDOW
-                        | EventMask::LEAVE_WINDOW,
-                )
+                .event_mask(event_mask(true))
                 // As mentioned above, these two values are needed to be able to create a window
                 // with a depth of 32-bits when the parent window has a different depth
                 .colormap(visual_info.color_map)
@@ -275,6 +267,7 @@ impl<'a> Window<'a> {
         });
 
         let mut inner = WindowInner {
+            typing: Typing::new(window_id, &xcb_connection),
             xcb_connection,
             window_id,
             window_info,

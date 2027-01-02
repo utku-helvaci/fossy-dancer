@@ -60,6 +60,16 @@ def key(code, flags=0):
         time.sleep(0.08)
 
 
+CMD, ALT, SHIFT = Q.kCGEventFlagMaskCommand, Q.kCGEventFlagMaskAlternate, Q.kCGEventFlagMaskShift
+CODES = {"a": 0, "s": 1, "g": 5, "b": 11, "q": 12, "e": 14, "r": 15, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "p": 35, "m": 46, " ": 49, "c": 8}
+
+
+def write(text):
+    for letter in text:
+        key(CODES[letter])
+    time.sleep(0.5)
+
+
 def all_windows():
     found = []
     options = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
@@ -127,6 +137,7 @@ def main():
         time.sleep(11)
         shot("02-wheels")
         stage = (x + 68, y + 504)
+        stage_below = (x + 218, y + 585)
         drag(*stage, stage[0] + 80, stage[1] - 60)
         shot("03-left")
         drag(*stage, stage[0] - 50, stage[1] - 90, "right")
@@ -146,18 +157,70 @@ def main():
         time.sleep(1.5)
         print(f"Space over the stage: {before} -> {said()}", flush=True)
         shot("08-space")
+        # S splits, M sets a marker and R records in REAPER; Space plays.
+        field = (x + 145, y + 260)
         desk.click(x + 45, y + 51)
         time.sleep(1)
-        desk.click(x + 145, y + 260)
-        for code in (0, 11, 8):
-            key(code)
+        desk.click(*field)
+        write("smart stage 1")
+        print("typed:", said(), flush=True)
+        shot("09a-typed")
+        desk.move(x - 60, y + 300)
+        write(" 2")
+        key(12, ALT)
+        key(51)
+        key(12, ALT)
         time.sleep(0.5)
-        shot("09-typed")
+        shot("09b-typed-with-the-mouse-outside")
         subprocess.run(["pbcopy"], input=b"https://example.org/stage.glb")
-        key(9, Q.kCGEventFlagMaskCommand)
+        key(0, CMD)
+        key(9, CMD)
         time.sleep(0.8)
-        print("after typing:", said(), flush=True)
-        shot("10-pasted")
+        print("pasted:", said(), flush=True)
+        shot("10a-pasted")
+        key(0, CMD)
+        key(7, CMD)
+        write("cat ")
+        key(9, CMD)
+        time.sleep(0.5)
+        shot("10b-cut-typed-pasted")
+        key(53)
+        time.sleep(0.5)
+        for turn in range(2):
+            key(49)
+            time.sleep(1)
+            print("Esc, Space:", said(), flush=True)
+        desk.click(*field)
+        write("3")
+        desk.click(*stage_below)
+        for turn in range(2):
+            key(49)
+            time.sleep(1)
+            print("a click on the stage, Space:", said(), flush=True)
+        # REAPER's main window, then straight back into the field.
+        main_window = next(w for w in all_windows() if "EVALUATION" in (w[1] or ""))
+        desk.click(main_window[2] + main_window[4] - 200, main_window[3] + 330)
+        for turn in range(2):
+            key(49)
+            time.sleep(1)
+            print("REAPER's window, Space:", said(), flush=True)
+        desk.click(*field)
+        write("4")
+        shot("10c-one-click-from-the-main-window")
+        desk.click(*field)
+        write("4 a")
+        print("back in the field:", said(), flush=True)
+        shot("10d-another-click")
+        tell("reopen")
+        time.sleep(3)
+        for turn in range(2):
+            key(49)
+            time.sleep(1)
+            print("closed and opened while typing, Space:", said(), flush=True)
+        shot("10e-reopened-while-typing")
+        desk.click(x + 45, y + 51)
+        time.sleep(1)
+        desk.click(x + 45, y + 580)
         desk.click(x + 33, y + 399)
         print("the dancer:", desk.wait_for(desk.dancer, 20), flush=True)
         time.sleep(3)
@@ -190,6 +253,11 @@ def main():
             desk.click(window[0] + 30, window[1] + 580)
             desk.click(window[0] + desk.SETTINGS[0], window[1] + desk.SETTINGS[1])
             time.sleep(1)
+            desk.click(window[0] + desk.SETTINGS[0] + 100, window[1] + desk.SETTINGS[1] + 209)
+            write("a b ")
+            key(9, CMD)
+            desk.move(window[0] + 700, window[1] + 300)
+            write(" c")
         shot("13-app-" + languages[0])
         app.terminate()
         app.wait()

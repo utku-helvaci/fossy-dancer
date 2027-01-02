@@ -37,6 +37,8 @@ pub fn create(
             ResizableWindow::new("fossy-dancer")
                 .min_size(vec2(240.0, 240.0))
                 .show(ctx, egui_state.as_ref(), |ui| stage.ui(ui, setter));
+            // The host has the keyboard otherwise. In the app there is nobody else to have it.
+            baseview::want_keyboard(standalone() || ctx.wants_keyboard_input());
         },
     )?;
     Some(Box::new(Guarded(editor)))
@@ -879,21 +881,25 @@ impl Stage {
 
         ui.horizontal_wrapped(|ui| {
             let busy = self.download.is_some();
-            ui.add_enabled(
-                !busy,
-                egui::TextEdit::singleline(&mut self.podium_link)
-                    .hint_text(tr!("Paste a link to a podium"))
-                    .desired_width(230.0),
-            )
-            .on_hover_text(tr!("A link to a .glb, .gltf, .vrm, .obj, .pmx or .pmd file, or a .zip with one"));
+            let field = ui
+                .add_enabled(
+                    !busy,
+                    egui::TextEdit::singleline(&mut self.podium_link)
+                        .hint_text(tr!("Paste a link to a podium"))
+                        .desired_width(230.0),
+                )
+                .on_hover_text(tr!("A link to a .glb, .gltf, .vrm, .obj, .pmx or .pmd file, or a .zip with one"));
             if busy {
                 ui.spinner();
                 ui.label(tr!("Downloading…"));
-            } else if ui
-                .add_enabled(!self.podium_link.trim().is_empty(), egui::Button::new(tr!("Download")))
-                .on_hover_text(tr!("Download the podium into the podium folder and choose it"))
-                .clicked()
-            {
+                return;
+            }
+            let has_link = !self.podium_link.trim().is_empty();
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let button = ui
+                .add_enabled(has_link, egui::Button::new(tr!("Download")))
+                .on_hover_text(tr!("Download the podium into the podium folder and choose it"));
+            if button.clicked() || (entered && has_link) {
                 self.download = Some(Download::start(&self.podium_link));
                 self.download_note = None;
             }

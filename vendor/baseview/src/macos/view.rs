@@ -1,9 +1,10 @@
 use std::ffi::c_void;
 
-use cocoa::appkit::{NSEvent, NSFilenamesPboardType, NSView, NSWindow};
+use cocoa::appkit::{NSEvent, NSEventType, NSFilenamesPboardType, NSView, NSWindow};
 use cocoa::base::{id, nil, BOOL, NO, YES};
 use cocoa::foundation::{NSArray, NSPoint, NSRect, NSSize, NSUInteger};
 
+use keyboard_types::{Key, Modifiers};
 use objc::{
     class,
     declare::ClassDecl,
@@ -61,6 +62,7 @@ macro_rules! add_mouse_button_class_method {
 
             let modifiers = unsafe { NSEvent::modifierFlags(event) };
 
+            state.clicked.set(true);
             state.trigger_event(Event::Mouse($event_ty {
                 button: $button,
                 modifiers: make_modifiers(modifiers),
@@ -81,7 +83,12 @@ macro_rules! add_simple_keyboard_class_method {
             let state = unsafe { WindowState::from_view(this) };
 
             if let Some(key_event) = state.process_native_key_event(event){
-                let status = state.trigger_event(Event::Keyboard(key_event));
+                // Fossy Dancer: keys that nobody types in the window are the host's.
+                let status = if state.gets_keys.get() {
+                    state.trigger_event(Event::Keyboard(key_event))
+                } else {
+                    EventStatus::Ignored
+                };
 
                 if let EventStatus::Ignored = status {
                     unsafe {
@@ -220,6 +227,10 @@ unsafe fn create_view_class() -> &'static Class {
     add_simple_mouse_class_method!(class, mouseEntered, MouseEvent::CursorEntered);
     add_simple_mouse_class_method!(class, mouseExited, MouseEvent::CursorLeft);
 
+    class.add_method(
+        sel!(performKeyEquivalent:),
+        perform_key_equivalent as extern "C" fn(&Object, Sel, id) -> BOOL,
+    );
     add_simple_keyboard_class_method!(class, keyDown);
     add_simple_keyboard_class_method!(class, keyUp);
     add_simple_keyboard_class_method!(class, flagsChanged);
@@ -261,6 +272,35 @@ extern "C" fn become_first_responder(this: &Object, _sel: Sel) -> BOOL {
 extern "C" fn resign_first_responder(this: &Object, _sel: Sel) -> BOOL {
     let state = unsafe { WindowState::from_view(this) };
     state.trigger_deferrable_event(Event::Window(WindowEvent::Unfocused));
+    YES
+}
+
+/// Fossy Dancer: while the user types in the window, it gets its keys before the host and the menu
+/// look for shortcuts in them. See [`crate::want_keyboard`].
+extern "C" fn perform_key_equivalent(this: &Object, _sel: Sel, event: id) -> BOOL {
+    let state = unsafe { WindowState::from_view(this) };
+    let is_first_responder = unsafe {
+        let window: id = msg_send![this, window];
+        let first_responder: id = msg_send![window, firstResponder];
+        first_responder == this as *const Object as id
+    };
+    let is_press = unsafe { event.eventType() } == NSEventType::NSKeyDown;
+    if !state.gets_keys.get() || !is_first_responder || !is_press {
+        return NO;
+    }
+    let key_event = match state.process_native_key_event(event) {
+        Some(key_event) => key_event,
+        None => return NO,
+    };
+    // With the command key, only what edits text. The rest is the menu's, such as quitting.
+    if key_event.modifiers.contains(Modifiers::META) {
+        if let Key::Character(key) = &key_event.key {
+            if !["a", "c", "v", "x", "z"].contains(&key.to_lowercase().as_str()) {
+                return NO;
+            }
+        }
+    }
+    state.trigger_event(Event::Keyboard(key_event));
     YES
 }
 

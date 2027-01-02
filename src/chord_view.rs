@@ -224,9 +224,9 @@ fn draw_wheel(
             cell_slice.fill(&mut mesh, wheel, fill);
             if is_lit || numeral.is_some() {
                 let stroke = if is_lit {
-                    Stroke::new(2.0, text.gamma_multiply(opacity))
+                    Stroke::new(2.0_f32, text.gamma_multiply(opacity))
                 } else {
-                    Stroke::new(1.0, text.gamma_multiply(0.45 * opacity))
+                    Stroke::new(1.0_f32, text.gamma_multiply(0.45 * opacity))
                 };
                 outlines.push(Shape::closed_line(cell_slice.outline(wheel), stroke));
             }
@@ -374,7 +374,7 @@ impl SpectrogramView {
         // The octaves.
         for octave in 0..=NOTES / 12 {
             let y = plot.bottom() - (octave * 12) as f32 * row;
-            painter.hline(plot.x_range(), y, Stroke::new(1.0, text.gamma_multiply(0.12)));
+            painter.hline(plot.x_range(), y, Stroke::new(1.0_f32, text.gamma_multiply(0.12)));
             if octave < NOTES / 12 {
                 painter.text(
                     pos2(rect.left() + 3.0, y - 1.0),
@@ -401,7 +401,7 @@ impl SpectrogramView {
                 }
                 let frame = Rect::from_min_max(pos2(left, rect.top() + 1.0), pos2(right, plot.bottom()));
                 painter.rect_filled(frame, 2.0, with_opacity(color, 0.08));
-                painter.rect_stroke(frame, 2.0, Stroke::new(1.5, with_opacity(color, 0.9)), StrokeKind::Inside);
+                painter.rect_stroke(frame, 2.0, Stroke::new(1.5_f32, with_opacity(color, 0.9)), StrokeKind::Inside);
                 let name = painter.layout_no_wrap(chord.name(key), FontId::proportional(label_size), with_opacity(color, 1.0));
                 if name.size().x + 4.0 < right - left {
                     painter.galley(pos2(left + 2.0, rect.top() + 2.0), name, Color32::WHITE);

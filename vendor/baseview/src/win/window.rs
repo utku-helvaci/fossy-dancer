@@ -41,6 +41,7 @@ use crate::{
 use super::cursor::cursor_to_lpcwstr;
 use super::drop_target::DropTarget;
 use super::keyboard::KeyboardState;
+use super::typing::Typing;
 
 #[cfg(feature = "opengl")]
 use crate::gl::GlContext;
@@ -267,6 +268,7 @@ unsafe fn wnd_proc_inner(
                         // Capture the mouse cursor on button down
                         mouse_button_counter = mouse_button_counter.saturating_add(1);
                         SetCapture(hwnd);
+                        window_state.typing.turn.click();
                         MouseEvent::ButtonPressed {
                             button,
                             modifiers: window_state
@@ -312,6 +314,7 @@ unsafe fn wnd_proc_inner(
 
             if wparam == WIN_FRAME_TIMER {
                 window_state.handler.borrow_mut().as_mut().unwrap().on_frame(&mut window);
+                window_state.typing.update();
             }
 
             Some(0)
@@ -451,6 +454,7 @@ unsafe fn wnd_proc_inner(
         // NOTE: `WM_NCDESTROY` is handled in the outer function because this deallocates the window
         //        state
         BV_WINDOW_MUST_CLOSE => {
+            window_state.typing.stop();
             DestroyWindow(hwnd);
             Some(0)
         }
@@ -498,6 +502,7 @@ pub(super) struct WindowState {
     window_info: RefCell<WindowInfo>,
     _parent_handle: Option<ParentHandle>,
     keyboard_state: RefCell<KeyboardState>,
+    typing: Typing,
     mouse_button_counter: Cell<usize>,
     mouse_was_outside_window: RefCell<bool>,
     cursor_icon: Cell<MouseCursor>,
@@ -704,6 +709,7 @@ impl Window<'_> {
                 window_info: RefCell::new(window_info),
                 _parent_handle: parent_handle,
                 keyboard_state: RefCell::new(KeyboardState::new()),
+                typing: Typing::new(hwnd),
                 mouse_button_counter: Cell::new(0),
                 mouse_was_outside_window: RefCell::new(true),
                 cursor_icon: Cell::new(MouseCursor::Default),
